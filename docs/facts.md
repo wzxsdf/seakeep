@@ -15,13 +15,14 @@
 | 2026-12-08 | 竞品 star 数与许可证（[01 §2](01-设计构想.md)、[04](04-参考资料索引.md)） | GitHub API |
 | 2026-12-09 | Go 最新稳定版 **1.27.5**（[02 §1](02-实施计划.md#1-前提假设) 原写 1.27.4，已更正；安装包 SHA256 已对照官方清单校验） | go.dev / golang.google.cn `/dl/?mode=json` |
 | 2026-12-09 | WHATWG event stream 解析算法要点（T1.1 的 `internal/sse` 按此实现）：行终结符为 LF、CRLF（算一个）或孤立 CR；`:` 开头为注释行；字段按第一个 `:` 切分，值只剥**一个**前导空格；空行触发分发，且**先**把 id 缓冲提交为 last event ID **再**判 data 为空——只有 `event:` 没有 `data:` 的帧被抑制，但其 id 对后续事件生效；每个 `data:` 行追加值 + `\n`，分发时去掉末尾一个 `\n`（所以 `data:\n\n` 产生 data 为空串的事件）；`id` 值含 NUL 则整行忽略、空值重置；`event`/`id` 后者覆盖前者；EOF 时只丢弃未终结的 pending 数据，已终结的行照常处理；流开头剥至多一个 UTF-8 BOM | WHATWG HTML Standard §server-sent-events（parsing-an-event-stream、dispatchMessage 两节原文） |
+| 2026-12-09 | SDK v2（v2.19.0）对 `ping` 的处理：通用流包装层 `ssestream.Stream[T].Next()` 在事件分发处**显式丢弃**——`case "ping": continue`（空事件名同样跳过；流内 `error` 事件转成 API 错误并**终止流迭代**）。联合类型 `MessageStreamEventUnion.AsAny()` 的 switch 只列六种类型，`ping` 会落到返回 nil——但这不是实际消费路径：ping 在更早的通用层已被跳过，消费方永远见不到它。含义：客户端（Claude Code 经 SDK）对 ping 完全无感；网关侧归一化把它记为独立保活事件（可统计），转发字节原样（T1.2 `internal/protocol/anthropic` 的 `StreamPing` 与此对齐） | anthropic-sdk-go v2 源码 `packages/ssestream/ssestream.go`（`Stream.Next` 事件分发）与 `message.go`（`MessageStreamEventUnion`），本地模块缓存 v2.19.0 |
 
 完整依据见 [04-参考资料索引](04-参考资料索引.md)。
 
 ## 待复核清单（来自 [01 §16](01-设计构想.md#16-事实基线与待复核清单)，动代码前先复核）
 
 1. 经自定义 base URL 时，Claude Code 是否发送 `x-client-request-id`；`x-claude-code-session-id` 与 OTel 的 `session.id`、提示头 `x-claude-code-prompt-id` 与 OTel 的 `prompt.id` 是否同值。→ M1 用录制器实证（T1.8）。
-2. SDK v2 对 `ping` 事件的解码处理方式（联合类型里没有 ping）。→ T1.2。
+2. ~~SDK v2 对 `ping` 事件的解码处理方式（联合类型里没有 ping）。~~ ✅ 已核实（2026-12-09，见上表；结论：通用流包装层显式丢弃，联合类型本就不含它）。
 3. 上游 TPM 的计数口径（哪些 token 计入）。→ T3.6，查官方限流文档。
 4. 各家 `cache_control` 断点数量上限、最小可缓存前缀、价格倍率。→ T2.5，查官方文档，做成可配置表而非硬编码。
 5. OpenAI Chat Completions 流式响应是否需要 `stream_options.include_usage` 才带 usage。→ 做 OpenAI 适配层时。
