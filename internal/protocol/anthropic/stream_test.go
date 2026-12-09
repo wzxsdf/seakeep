@@ -59,27 +59,27 @@ func TestNormalizeEvent(t *testing.T) {
 		{
 			name: "text_delta",
 			in:   ev("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`),
-			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaText, Text: "hi"},
+			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaText, DeltaType: "text_delta", Text: "hi"},
 		},
 		{
 			name: "thinking_delta",
 			in:   ev("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}`),
-			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaThinking, Text: "hmm"},
+			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaThinking, DeltaType: "thinking_delta", Text: "hmm"},
 		},
 		{
 			name: "signature_delta",
 			in:   ev("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`),
-			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaSignature, Text: "sig"},
+			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaSignature, DeltaType: "signature_delta", Text: "sig"},
 		},
 		{
 			name: "input_json_delta",
 			in:   ev("content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":1"}}`),
-			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 1, DeltaKind: DeltaInputJSON, PartialJSON: []byte(`{"a":1`)},
+			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 1, DeltaKind: DeltaInputJSON, DeltaType: "input_json_delta", PartialJSON: []byte(`{"a":1`)},
 		},
 		{
 			name: "citations_delta",
 			in:   ev("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"char_location"}}}`),
-			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaCitations},
+			want: StreamEvent{Kind: StreamContentBlockDelta, EventType: "content_block_delta", Index: 0, DeltaKind: DeltaCitations, DeltaType: "citations_delta"},
 		},
 		{
 			name: "未知delta类型容错不报错开放集合",
@@ -357,9 +357,10 @@ func TestStreamAssemblerRandomStream(t *testing.T) {
 			a.Observe(nev)
 		}
 		s := a.Finish()
+		// 乱序流允许重复 index（每次重复 start 各记一块），但不允许递减。
 		for i := 1; i < len(s.Blocks); i++ {
-			if s.Blocks[i-1].Index >= s.Blocks[i].Index {
-				t.Fatalf("round %d：块索引未保持升序：%v", round, s.Blocks)
+			if s.Blocks[i-1].Index > s.Blocks[i].Index {
+				t.Fatalf("round %d：块索引出现递减：%v", round, s.Blocks)
 			}
 		}
 	}
