@@ -1,0 +1,19 @@
+# 构建产物
+/bin/
+/dist/
+cover.out
+
+# 运行产物
+*.db
+*.db-shm
+*.db-wal
+/testdata/out/
+
+# 机密（AGENTS.md：密钥不落地）
+.env
+.env.*
+
+# 编辑器与系统
+.idea/
+.vscode/
+Thumbs.db

@@ -1,0 +1,11 @@
+# gotchas.md · 踩坑录
+
+> 规则（AGENTS.md）：只记录**真实遇到**的坑，不许编造。
+> 格式：日期 · 现象 · 根因 · 处置 · 以后怎么办。
+
+| 日期 | 现象 | 根因 | 处置 · 以后怎么办 |
+| - | - | --- | --- |
+| 2026-12-09 | 新装 Go 1.27.5 后 `go run` 报 `GetFileAttributesEx D:\GoCache\tmp: The system cannot find the file specified` | 机器残留旧环境变量 `GOTMPDIR/GOMODCACHE/GOCACHE/GOPATH` 指向 `D:\GoCache\*`，但 `tmp` 子目录从未创建（疑似当年为 GoLand 配置后卸载了 Go） | `mkdir -p D:\GoCache\tmp`，尊重原意图（缓存放 D 盘）；以后在换新机器时先检查 `go env` 与系统变量的组合 |
+| 2026-12-09 | `go install golangci-lint@latest` 失败：校验模块时对 `sum.golang.google.cn` 的连接被反复 RST（模块本体经 goproxy.cn 下载正常） | `GOSUMDB=sum.golang.google.cn` 需要直连该镜像拉取校验数据，本机网络对它不稳定；而 goproxy.cn 本身支持代理 `sum.golang.org` 的校验数据 | `go env -w GOSUMDB=sum.golang.org`（校验数据走 goproxy.cn 的 `/sumdb/` 端点），保留完整性校验；02 的 T0.1 说明已同步更正。以后遇到「下载成功但 verify 失败」先查 SUMDB 路由，不要关校验 |
+| 2026-12-09 | `go test -race` 的测试二进制无法启动，退出码 `0xc0000139`（入口点未找到） | 本机旧 MinGW（gcc 8.1.0，2018 年 posix-sjlj）与新 Go 的 race 运行时不兼容 | 换新版 MinGW-w64 UCRT（winlibs gcc 16.2.0 → `D:\mingw64-ucrt`），Git Bash 里经 `~/.bashrc` 前置生效。`-race` 在 Windows 上依赖 cgo 工具链，「纯 Go 项目就不需要 gcc」的想法不成立 |
+| 2026-12-09 | 换 winlibs gcc 16.2.0 后 ld 仍报 `cannot find crt2.o / crtbegin.o`，但文件明明存在 | MinGW 安装在含中文的路径（`C:\Users\魏子轩\sdk\...`），GNU ld 对非 ASCII 路径处理失败 | 工具链一律装在纯 ASCII 路径（`D:\mingw64-ucrt`），移过去后立即恢复正常。以后给 Windows 装任何 GNU 工具链先看路径 |

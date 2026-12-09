@@ -1,0 +1,11 @@
+# golangci-lint v2 配置。CI 用 action 安装 latest；本地与 CI 同一套规则。
+# 保持最小集：standard 组已含 errcheck / govet / ineffassign / staticcheck / unused。
+# 后续要加 linter 时，先在此处写明理由（AGENTS.md：注释解释为什么）。
+version: "2"
+
+linters:
+  default: standard
+
+formatters:
+  enable:
+    - gofmt

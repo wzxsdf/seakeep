@@ -1,0 +1,66 @@
+# 质量门禁 CI。本地等价命令：make check（scripts/check.sh）。
+# T0.3 的验收要求「门禁真的会变红」：本地已完成变红演练（见 docs/tasks/T0.3.md）；
+# 推送到 GitHub 后，首次 PR 应再观察一次线上红绿。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint（只跑 ubuntu，省时）
+        if: matrix.os == 'ubuntu-latest'
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          args: --timeout=5m
+      - name: govulncheck（只跑 ubuntu；01 §13 供应链要求）
+        if: matrix.os == 'ubuntu-latest'
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: make check
+        shell: bash
+        run: make check
+      - name: 覆盖率（只跑 ubuntu）
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go test -count=1 -coverprofile=cover.out ./...
+          go tool cover -func=cover.out | tail -1
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: coverage
+          path: cover.out
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 三平台交叉编译并上传产物
+        shell: bash
+        run: |
+          V="${GITHUB_SHA::7}"
+          LDFLAGS="-X github.com/wzxsdf/seakeep/internal/cli.version=v0-dev-${V}"
+          mkdir -p dist
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/seakeep-linux-amd64       ./cmd/seakeep
+          GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/seakeep-darwin-amd64      ./cmd/seakeep
+          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/seakeep-darwin-arm64      ./cmd/seakeep
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/seakeep-windows-amd64.exe ./cmd/seakeep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seakeep-${{ github.sha }}
+          path: dist/
