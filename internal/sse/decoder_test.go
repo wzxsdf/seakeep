@@ -433,6 +433,72 @@ func TestDecoder_FlushDeliversCRBlankLine(t *testing.T) {
 	assertEvents(t, []expEvent{{typ: "message", data: "x", raw: "data: x\n\r"}}, rest)
 }
 
+// TestDecoder_LineLimitWithoutTerminator 评审 R5：无终结符的超限行同样要在缓冲阶段
+// 报错并进入失败态，不能等行结束才核对（此前该防御路径只有 fuzz 隐式覆盖）。
+func TestDecoder_LineLimitWithoutTerminator(t *testing.T) {
+	d := NewDecoder()
+	got, err := d.Feed([]byte(strings.Repeat("a", DefaultLineLimit+1)))
+	if len(got) != 0 || !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("无终结符超限行应报 ErrLineTooLong，got (%#v, %v)", got, err)
+	}
+	if _, err := d.Flush(); !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("失败态下 Flush 应持续报错，got %v", err)
+	}
+}
+
+// TestDecoder_FlushRearmsBOMForNextStream 评审 R7：Flush 承诺「回到干净状态，可继续
+// 用于下一份数据」——新流开头的 BOM 必须重新按标准剥离，而不是沿用上一流的判定结果。
+func TestDecoder_FlushRearmsBOMForNextStream(t *testing.T) {
+	d := NewDecoder()
+	assertEvents(t, []expEvent{{typ: "message", data: "x", raw: "data: x\n\n"}},
+		feedAll(t, d, []byte("data: x\n\n")))
+	assertEvents(t, []expEvent{{typ: "message", data: "y", raw: "\xEF\xBB\xBFdata: y\n\n"}},
+		feedAll(t, d, []byte("\xEF\xBB\xBFdata: y\n\n")))
+}
+
+// TestNextTerminator_MatchesNaiveScan 评审 R8：手写位技巧扫描与朴素逐字节扫描差分。
+// 切块不变性测试的两条路径共用同一实现，hasByte 若有假阴性两者同错，只有对照能抓出。
+func TestNextTerminator_MatchesNaiveScan(t *testing.T) {
+	naive := func(rest []byte) int {
+		for i := range rest {
+			if rest[i] == '\r' || rest[i] == '\n' {
+				return i
+			}
+		}
+		return len(rest)
+	}
+	fixed := []string{
+		"", "a", "ab\rcd", // 尾扫与空缓冲
+		"abcdefg", "abcdefgh", "abcdefghi", // 8 字节批边界两侧
+		"\r", "\n", "\r\n", "\n\r", "\r\r", "\n\n", // 首字节即终结符及其组合
+		strings.Repeat("x", 64), strings.Repeat("x", 63) + "\n", "\r" + strings.Repeat("x", 63),
+	}
+	for i, s := range fixed {
+		if got, want := nextTerminator([]byte(s)), naive([]byte(s)); got != want {
+			t.Fatalf("fixed[%d] %q：nextTerminator=%d，朴素扫描=%d", i, s, got, want)
+		}
+	}
+	// 固定种子随机缓冲：不同终结符密度 + 任意字节（含被当作数据的 \r \n）。
+	// testutil 的 Rand 接口随 T3.1 落地后迁移（评审 R2 同源挂账）。
+	r := rand.New(rand.NewSource(20261209))
+	for round := 0; round < 2000; round++ {
+		buf := make([]byte, r.Intn(64))
+		for j := range buf {
+			switch r.Intn(10) {
+			case 0:
+				buf[j] = '\r'
+			case 1:
+				buf[j] = '\n'
+			default:
+				buf[j] = byte(r.Intn(256))
+			}
+		}
+		if got, want := nextTerminator(buf), naive(buf); got != want {
+			t.Fatalf("round %d 缓冲 %q：nextTerminator=%d，朴素扫描=%d", round, buf, got, want)
+		}
+	}
+}
+
 // TestDecoder_FlushDeliversCompleteFrames 前面的帧已完整，Flush 只丢最后的半帧。
 func TestDecoder_FlushDeliversCompleteFrames(t *testing.T) {
 	d := NewDecoder()
