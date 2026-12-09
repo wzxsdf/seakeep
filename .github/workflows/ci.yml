@@ -24,7 +24,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         uses: golangci/golangci-lint-action@v6
         with:
-          version: latest
+          # 固定 v2 版本号：`latest` 会被 action 解析到 v1 的最新 release（v1.64.8），
+          # 读不懂 v2 格式的 .golangci.yml（首跑翻车实录，2026-12-09）。
+          version: v2.15.0
           args: --timeout=5m
       - name: govulncheck（只跑 ubuntu；01 §13 供应链要求）
         if: matrix.os == 'ubuntu-latest'

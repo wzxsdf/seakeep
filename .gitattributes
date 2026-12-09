@@ -1,0 +1,14 @@
+# 行尾统一。背景：GitHub 的 Windows runner 检出时 core.autocrlf=true 会把文本文件
+# 转成 CRLF，gofmt 因此判所有 .go 文件未格式化（首跑 CI 的真实翻车，2026-12-09）。
+# 代码与脚本一律 LF；Markdown 保持 text=auto。
+*        text=auto
+*.go     text eol=lf
+*.sh     text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.json   text eol=lf
+*.mod    text eol=lf
+*.sum    text eol=lf
+Makefile text eol=lf
+LICENSE  text eol=lf
+*.md     text
