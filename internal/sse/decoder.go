@@ -109,7 +109,9 @@ func (d *Decoder) Feed(chunk []byte) ([]Event, error) {
 	d.buf = append(d.buf, chunk...)
 	// 按块大小预估事件数并封顶：免去翻倍增长的反复拷贝；预估偏差只浪费封顶内的内存
 	var events []Event
-	if n := len(chunk)/128 + 4; n > 0 {
+	// 大块才预分配（评审 R6）：空 chunk 与小块走 append 翻倍即可，去掉恒真守卫下的
+	// 超需分配；128 B/事件是基准载荷的实测均值，4096 封顶限制预估偏差的浪费。
+	if n := len(chunk) / 128; n >= 16 {
 		if n > 4096 {
 			n = 4096
 		}
@@ -196,9 +198,9 @@ func (d *Decoder) Flush() ([]Event, error) {
 		return nil, d.err
 	}
 	var events []Event
-	if d.bomState == bomPending {
-		d.bomState = bomKnown // 到流尾仍凑不满 3 字节：按无 BOM 处理，残余走半帧丢弃
-	}
+	// 复位 BOM 判定（评审 R7）：Flush 承诺回到干净状态——下一份数据是新流，
+	// 其开头的 BOM 按标准重新判定；残余字节已随半帧丢弃，不参与新判定。
+	d.bomState = bomPending
 	if d.crPending {
 		line := d.buf[d.lineStart:d.crPos]
 		d.crPending = false
