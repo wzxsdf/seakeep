@@ -26,12 +26,12 @@ func newMockCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer srv.Close()
+			defer func() { _ = srv.Close() }()
 			ln, err := net.Listen("tcp", script.Listen)
 			if err != nil {
 				return fmt.Errorf("mock: 监听 %s：%w", script.Listen, err)
 			}
-			fmt.Fprintf(c.OutOrStdout(), "mock listening on %s\n", script.Listen)
+			_, _ = fmt.Fprintf(c.OutOrStdout(), "mock listening on %s\n", script.Listen)
 			// Ctrl-C 由信号默认行为结束进程；mock 是测试工具，不做优雅关闭。
 			return http.Serve(ln, srv.Handler())
 		},

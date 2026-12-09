@@ -24,8 +24,8 @@ func newTestServer(t *testing.T, yamlText string) (*httptest.Server, *Server) {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() {
-		ts.Close()
-		srv.Close()
+		ts.Close() // httptest.Server.Close 无返回值（阻塞至请求排空）
+		_ = srv.Close()
 	})
 	return ts, srv
 }
@@ -71,7 +71,7 @@ func TestHandler_Routes(t *testing.T) {
 	ts, _ := newTestServer(t, routesScript)
 
 	resp := post(t, ts, "/v1/messages", `{"model":"claude-stream","max_tokens":1}`, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("流式路由不符：%d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -84,13 +84,13 @@ func TestHandler_Routes(t *testing.T) {
 	}
 
 	resp2 := post(t, ts, "/v1/messages", `{"model":"other","max_tokens":1}`, nil)
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != 200 || !strings.HasPrefix(resp2.Header.Get("Content-Type"), "application/json") {
 		t.Fatalf("default 路由应为 JSON：%d %s", resp2.StatusCode, resp2.Header.Get("Content-Type"))
 	}
 
 	resp3 := post(t, ts, "/v1/messages/count_tokens", `{"model":"m"}`, nil)
-	defer resp3.Body.Close()
+	defer func() { _ = resp3.Body.Close() }()
 	var ct struct {
 		InputTokens int `json:"input_tokens"`
 	}
@@ -105,7 +105,7 @@ func TestHandler_Routes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET 失败：%v", err)
 	}
-	defer resp4.Body.Close()
+	defer func() { _ = resp4.Body.Close() }()
 	if resp4.StatusCode != http.StatusNotFound {
 		t.Fatalf("非 POST 应 404：%d", resp4.StatusCode)
 	}
@@ -115,7 +115,7 @@ func TestHandler_Routes(t *testing.T) {
 func TestHandler_ErrorRoute(t *testing.T) {
 	ts, _ := newTestServer(t, routesScript)
 	resp := post(t, ts, "/v1/messages", `{"model":"claude-429","max_tokens":1}`, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 429 {
 		t.Fatalf("status=%d，want 429", resp.StatusCode)
 	}
@@ -144,7 +144,7 @@ record:
 	post(t, ts, "/v1/messages", `{"model":"claude-stream","max_tokens":1}`,
 		map[string]string{"X-Api-Key": "sk-ant-secret-123", "Authorization": "Bearer tok", "User-Agent": "test-agent"})
 	post(t, ts, "/v1/messages", `{"model":"other"}`, nil)
-	srv.Close()
+	_ = srv.Close()
 
 	raw, err := os.ReadFile(out)
 	if err != nil {
