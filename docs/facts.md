@@ -14,6 +14,7 @@
 | 2026-12-08 | 关联键与 `CLAUDE_CODE_PROPAGATE_TRACEPARENT`（[01 §8.2](01-设计构想.md)） | 同上 |
 | 2026-12-08 | 竞品 star 数与许可证（[01 §2](01-设计构想.md)、[04](04-参考资料索引.md)） | GitHub API |
 | 2026-12-09 | Go 最新稳定版 **1.27.5**（[02 §1](02-实施计划.md#1-前提假设) 原写 1.27.4，已更正；安装包 SHA256 已对照官方清单校验） | go.dev / golang.google.cn `/dl/?mode=json` |
+| 2026-12-09 | WHATWG event stream 解析算法要点（T1.1 的 `internal/sse` 按此实现）：行终结符为 LF、CRLF（算一个）或孤立 CR；`:` 开头为注释行；字段按第一个 `:` 切分，值只剥**一个**前导空格；空行触发分发，且**先**把 id 缓冲提交为 last event ID **再**判 data 为空——只有 `event:` 没有 `data:` 的帧被抑制，但其 id 对后续事件生效；每个 `data:` 行追加值 + `\n`，分发时去掉末尾一个 `\n`（所以 `data:\n\n` 产生 data 为空串的事件）；`id` 值含 NUL 则整行忽略、空值重置；`event`/`id` 后者覆盖前者；EOF 时只丢弃未终结的 pending 数据，已终结的行照常处理；流开头剥至多一个 UTF-8 BOM | WHATWG HTML Standard §server-sent-events（parsing-an-event-stream、dispatchMessage 两节原文） |
 
 完整依据见 [04-参考资料索引](04-参考资料索引.md)。
 
