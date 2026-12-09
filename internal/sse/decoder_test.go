@@ -46,7 +46,7 @@ func assertEvents(t *testing.T, want []expEvent, got []Event) {
 	}
 	for i := range want {
 		w, g := want[i], got[i]
-		if g.Type != w.typ || g.Data != w.data || g.ID != w.id || string(g.Raw) != w.raw {
+		if g.Type != w.typ || string(g.Data) != w.data || g.ID != w.id || string(g.Raw) != w.raw {
 			t.Fatalf("事件 #%d 不符：\nwant %+v\ngot  %+v", i, w, g)
 		}
 	}
