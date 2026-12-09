@@ -8,5 +8,5 @@
 // 只被 internal/protocol/anthropic 与 internal/gateway/core 消费；
 // 不依赖任何 internal 包。
 //
-// 计划任务：T1.1（含切块不变性、fuzz 与 ≥300 MB/s 基准）。
+// 来源任务：T1.1（含切块不变性、fuzz 与基准吞吐，验收口径见 docs/tasks/T1.1.md）。
 package sse
