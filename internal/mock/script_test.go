@@ -85,8 +85,9 @@ func TestLoadScript_RejectsNonLoopback(t *testing.T) {
 			t.Fatalf("listen %q 应被拒绝（非回环）", listen)
 		}
 	}
-	for _, listen := range []string{"127.0.0.1:8081", "localhost:8081", "[::1]:8081"} {
-		s := "listen: " + listen + "\nroutes:\n  - match: {model: m}\n    respond: {kind: message}\n"
+	for _, listen := range []string{"127.0.0.1:8081", "localhost:8081", `[::1]:8081`} {
+		// [::1] 必须带引号：YAML 会把裸 [ 解析成流式数组。
+		s := "listen: \"" + listen + "\"\nroutes:\n  - match: {model: m}\n    respond: {kind: message}\n"
 		if _, err := LoadScript(writeScript(t, s)); err != nil {
 			t.Fatalf("listen %q 应被接受：%v", listen, err)
 		}
