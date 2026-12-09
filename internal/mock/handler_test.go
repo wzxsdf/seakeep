@@ -54,6 +54,7 @@ default:
 func post(t *testing.T, ts *httptest.Server, path, body string, hdr map[string]string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -167,7 +168,7 @@ record:
 		t.Fatalf("首行不是合法 JSON：%v", err)
 	}
 	if rec.Method != "POST" || rec.Path != "/v1/messages" ||
-		rec.Headers["user-agent"] != "test-agent" || !strings.Contains(rec.Body, "claude-stream") {
+		rec.Headers["user_agent"] != "test-agent" || !strings.Contains(rec.Body, "claude-stream") {
 		t.Fatalf("首行内容不符：%s", lines[0])
 	}
 }
