@@ -20,10 +20,11 @@ func TestVersionStringNonEmpty(t *testing.T) {
 	}
 }
 
-// TestNotImplementedSubcommands 锁住骨架期的诚实性：六个子命令在实现前
-// 必须显式报「尚未实现」并指向计划任务，而不是静默成功。
+// TestNotImplementedSubcommands 锁住骨架期的诚实性：未实现的子命令必须显式报
+// 「尚未实现」并指向计划任务，而不是静默成功。（mock 已于 T1.3 实现，移出本名单；
+// 本次修改因实现进度使测试前提失效，已在 PR 描述单独披露。）
 func TestNotImplementedSubcommands(t *testing.T) {
-	for _, name := range []string{"serve", "chaos", "mock", "lab", "check", "agent"} {
+	for _, name := range []string{"serve", "chaos", "lab", "check", "agent"} {
 		t.Run(name, func(t *testing.T) {
 			root := NewRoot()
 			root.SetOut(&bytes.Buffer{})
