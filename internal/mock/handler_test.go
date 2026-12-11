@@ -3,11 +3,13 @@ package mock
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -175,3 +177,45 @@ record:
 
 // strconvQuote 供脚本内嵌路径的 YAML 引号转义。
 func strconvQuote(s string) string { return `"` + strings.ReplaceAll(s, `\`, `\\`) + `"` }
+
+// TestHandler_ConcurrentRequestsNoRace 审计 major-1（T1.3 事后审计，PR #7 评论）：
+// Handler 是标准 http.Handler，net/http 并发请求不可避免——T3.9 chaos / T3.10 lab
+// 都会并行压 mock。生成器的共享 rng/seq 必须被串行化，本探针在 -race 下必须干净；
+// 逐帧 Flush 的流式响应同时钉住「每条响应仍是完整合法的流」。
+func TestHandler_ConcurrentRequestsNoRace(t *testing.T) {
+	ts, _ := newTestServer(t, routesScript)
+	const n = 8
+	bodies := make([][]byte, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			resp, err := ts.Client().Post(ts.URL+"/v1/messages", "application/json",
+				strings.NewReader(`{"model":"claude-stream","max_tokens":1}`))
+			if err != nil {
+				t.Errorf("并发请求 %d 失败：%v", i, err)
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Errorf("读响应 %d 失败：%v", i, err)
+				return
+			}
+			bodies[i] = b
+		}(i)
+	}
+	wg.Wait()
+	for i, b := range bodies {
+		if len(b) == 0 {
+			t.Fatalf("请求 %d 响应为空", i)
+		}
+		if !bytes.HasPrefix(b, []byte("event: message_start\n")) {
+			t.Fatalf("请求 %d 响应不是从 message_start 开始的完整流：%q...", i, b[:min(40, len(b))])
+		}
+		if !bytes.Contains(b, []byte("event: message_stop\n")) {
+			t.Fatalf("请求 %d 响应缺 message_stop（流被截断）：%q...", i, b[max(0, len(b)-40):])
+		}
+	}
+}

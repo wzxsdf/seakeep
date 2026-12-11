@@ -4,17 +4,23 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 )
 
 // maxRequestBody 与网关请求侧同上限（设计 §6.1），防畸形客户端撑爆内存。
 const maxRequestBody = 32 << 20
 
-// Server 是装配好的 mock 上游：路由 + 生成器 + 录制器。单请求串行处理，
-// Generator 非并发安全——mock 的语义就是确定性的顺序回放。
+// Server 是装配好的 mock 上游：路由 + 生成器 + 录制器。
+//
+// 并发：Handler 是标准 http.Handler，net/http 并发请求不可避免；mu 把生成器
+// 消费段强制串行——mock 的语义是「确定性顺序回放」，到达顺序决定 rng 消耗顺序，
+// 并发只影响节奏不影响每条响应的字节正确性（审计 major-1：T1.3 事后审计，
+// -race 探针实测共享 rng/seq 冲突，见 TestHandler_ConcurrentRequestsNoRace）。
 type Server struct {
 	gen    *Generator
 	rec    *Recorder
 	script *Script
+	mu     sync.Mutex // 串行化 respond；慢客户端会拖住后续请求，这是顺序回放语义的一部分
 }
 
 // New 校验脚本（幂等）并装配 Server；录制文件按脚本配置打开。
@@ -53,6 +59,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.rec.Record(r, body)
 	resp := s.match(r.URL.Path, modelOf(body))
+	s.mu.Lock() // 生成器消费段串行化：并发请求按到达顺序依次消费 rng/seq
+	defer s.mu.Unlock()
 	s.respond(w, r, resp, body)
 }
 
