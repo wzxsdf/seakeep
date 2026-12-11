@@ -2,6 +2,8 @@ package core
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
@@ -26,7 +28,28 @@ type Request struct {
 	MetaErr  error
 }
 
-// ReadRequest 读入并缓冲请求体（limit 上限），构造不可变 Request。
+// ReadRequest 读入并缓冲请求体（limit 上限，<=0 取默认值），构造不可变 Request。
+// 每个后续 attempt 都用同一份字节重建请求，天然可重放（设计 §6.1）。
+// 摘要解析失败不影响字节转发（C9），只记进 MetaErr 供遥测使用。
 func ReadRequest(r *http.Request, limit int64) (*Request, error) {
-	return nil, errors.New("stub: T1.4 请求侧未实现")
+	if limit <= 0 {
+		limit = DefaultMaxRequestBody
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("gateway: 读取请求体: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, ErrBodyTooLarge
+	}
+	meta, metaErr := anthropic.ParseRequest(body)
+	return &Request{
+		Method:   r.Method,
+		Path:     r.URL.EscapedPath(),
+		RawQuery: r.URL.RawQuery,
+		Header:   r.Header.Clone(),
+		Body:     body,
+		Meta:     meta,
+		MetaErr:  metaErr,
+	}, nil
 }

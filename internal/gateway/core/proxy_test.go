@@ -110,7 +110,7 @@ func TestProxy_HeaderMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("请求经代理失败: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
@@ -197,7 +197,7 @@ func TestProxy_TargetOnlyFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("请求经代理失败: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	want := strings.TrimPrefix(ts.URL, "http://")
 	if got := get(); got.host != want {
@@ -245,7 +245,7 @@ func TestProxy_UpstreamErrorPassthrough(t *testing.T) {
 			if err != nil {
 				t.Fatalf("请求经代理失败: %v", err)
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != tc.status {
 				t.Fatalf("status = %d, want %d（C7：状态码不变）", resp.StatusCode, tc.status)
@@ -325,7 +325,7 @@ func TestProxy_RedirectNotFollowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("请求经代理失败: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("status = %d, want 302（代理不跟随重定向，§6.1）", resp.StatusCode)
@@ -349,7 +349,7 @@ func TestProxy_BodyTooLarge413(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("恰在上限内的 status = %d, want 200", resp.StatusCode)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if n := len(get().body); n != 64 {
 		t.Fatalf("上游收到 %d 字节, want 64", n)
 	}
@@ -359,7 +359,7 @@ func TestProxy_BodyTooLarge413(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", resp.StatusCode)
@@ -396,7 +396,7 @@ func TestProxy_InvalidJSONStillForwarded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200（解析失败不影响转发）", resp.StatusCode)
 	}
@@ -418,7 +418,7 @@ func TestProxy_UpstreamUnavailable502(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", resp.StatusCode)
@@ -477,7 +477,7 @@ func TestBuildUpstreamRequest_Replayable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBody: %v", err)
 	}
-	defer replay.Close()
+	defer func() { _ = replay.Close() }()
 	replayBody, _ := io.ReadAll(replay)
 	if string(replayBody) != body {
 		t.Fatalf("重放字节不一致: %q", replayBody)
@@ -521,7 +521,7 @@ func TestProxy_ConcurrentRequests(t *testing.T) {
 				errs[i] = err
 				return
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			got, err := io.ReadAll(resp.Body)
 			if err != nil {
 				errs[i] = err
