@@ -1,0 +1,177 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Proxy 是单上游的代理核心（T1.4 只有单次 attempt；attempt 循环与重试在 T3.x）。
+type Proxy struct {
+	Upstream *url.URL
+	Client   *http.Client
+	Limit    int64
+}
+
+// NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
+// （AGENTS.md 安全项、验收 5）。
+func NewProxy(upstream *url.URL) *Proxy {
+	return &Proxy{
+		Upstream: upstream,
+		Client:   newClient(NewTransport(TransportConfig{})),
+		Limit:    DefaultMaxRequestBody,
+	}
+}
+
+// newClient 包上「不跟随重定向」的策略：重定向响应原样回到客户端（§6.1），
+// 是否跟随、跟去哪，是客户端自己的决定。
+func newClient(tr *http.Transport) *http.Client {
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func (p *Proxy) limit() int64 {
+	if p.Limit <= 0 {
+		return DefaultMaxRequestBody
+	}
+	return p.Limit
+}
+
+// ServeHTTP 实现 http.Handler：读请求 → 单次 attempt → 原样回写。
+// 网关自身产生的错误一律 Anthropic 形状 JSON（C10），x-should-retry 标注重试语义。
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	req, err := ReadRequest(r, p.limit())
+	if err != nil {
+		if errors.Is(err, ErrBodyTooLarge) {
+			writeGatewayError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+				fmt.Sprintf("请求体超过 %d 字节上限", p.limit()), false)
+			return
+		}
+		writeGatewayError(w, http.StatusBadRequest, "invalid_request_error", "读取请求体失败", false)
+		return
+	}
+	resp, err := p.attempt(r.Context(), req)
+	if err != nil {
+		// 上游不可达/被取消：此刻尚未向客户端写过任何字节，可以安全报错。
+		writeGatewayError(w, http.StatusBadGateway, "api_error",
+			fmt.Sprintf("上游连接失败：%v", err), true)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }() // 所有路径都要归还连接（手册 §7 资源项）
+	copyResponse(w, resp, 1)
+}
+
+// attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，
+// 这里已经是「同一份字节、可重放」的形态。
+func (p *Proxy) attempt(ctx context.Context, req *Request) (*http.Response, error) {
+	out, err := buildUpstreamRequest(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
+	return p.Client.Do(out)
+}
+
+// buildUpstreamRequest 从不可变快照重建上游请求：同一份字节（GetBody 可重放）、
+// Host 换成上游、去逐跳头、Accept-Encoding 改写为 identity（§6.1：它不在
+// 「必须原样转发」清单内，改写是为了 T1.5 泵能看到未压缩字节）。
+func buildUpstreamRequest(ctx context.Context, p *Proxy, snap *Request) (*http.Request, error) {
+	u := *p.Upstream // 复制值：绝不改写配置里的原对象
+	u.Path = joinPath(p.Upstream.Path, snap.Path)
+	u.RawQuery = snap.RawQuery
+	out, err := http.NewRequestWithContext(ctx, snap.Method, u.String(), bytes.NewReader(snap.Body))
+	if err != nil {
+		return nil, fmt.Errorf("gateway: 构造上游请求: %w", err)
+	}
+	out.Header = snap.Header.Clone() // 再克隆一层：Transport 的内部改动不得污染快照
+	stripHopByHop(out.Header)
+	out.Header.Set("Accept-Encoding", "identity")
+	out.Host = u.Host // Host 不取自请求（Go 服务端已剥离），一律是配置的上游地址
+	return out, nil
+}
+
+// joinPath 拼上游基址路径与客户端路径：/api + /v1/messages → /api/v1/messages。
+func joinPath(base, path string) string {
+	if base == "" {
+		return path
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return base + strings.TrimPrefix(path, "/")
+}
+
+// hopByHopHeaders 是 RFC 7230 §6.1 的逐跳头集合；Connection 里列出的名字一并算逐跳。
+var hopByHopHeaders = map[string]bool{
+	"Connection":          true,
+	"Proxy-Connection":    true,
+	"Keep-Alive":          true,
+	"Proxy-Authenticate":  true,
+	"Proxy-Authorization": true,
+	"Te":                  true,
+	"Trailer":             true,
+	"Transfer-Encoding":   true,
+	"Upgrade":             true,
+}
+
+// stripHopByHop 原地删除逐跳头与 Connection 中列出的头。
+func stripHopByHop(h http.Header) {
+	tokens := connectionTokens(h.Get("Connection"))
+	for k := range h {
+		ck := http.CanonicalHeaderKey(k)
+		if hopByHopHeaders[ck] || tokens[ck] {
+			h.Del(k) // range 中删除 map 条目是 Go 定义的安全操作
+		}
+	}
+}
+
+func connectionTokens(v string) map[string]bool {
+	tokens := map[string]bool{}
+	for _, tok := range strings.Split(v, ",") {
+		if tok = strings.TrimSpace(tok); tok != "" {
+			tokens[http.CanonicalHeaderKey(tok)] = true
+		}
+	}
+	return tokens
+}
+
+// copyResponse 把上游响应原样回写：状态码与头逐字透传（仅去逐跳头），体逐字节。
+// Content-Length 此阶段原样保留；SSE 路径的去除在 T1.5 泵里处理（§6.1 的
+// 「响应侧去掉逐跳头与 Content-Length」针对流式）。
+func copyResponse(w http.ResponseWriter, resp *http.Response, attempts int) {
+	h := w.Header()
+	tokens := connectionTokens(resp.Header.Get("Connection"))
+	for k, vv := range resp.Header {
+		ck := http.CanonicalHeaderKey(k)
+		if hopByHopHeaders[ck] || tokens[ck] {
+			continue
+		}
+		for _, v := range vv {
+			h.Add(k, v)
+		}
+	}
+	h.Set("X-Seakeep-Attempts", strconv.Itoa(attempts)) // 设计 §6.1：诊断头
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(flushWriter{w}, resp.Body)
+}
+
+// flushWriter 每次写后刷新——T1.4 的非流式路径就开始保持「有字节就给出」的语义，
+// 为 T1.5 的逐事件转发打底（C2 的雏形）。
+type flushWriter struct{ w http.ResponseWriter }
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if fl, ok := f.w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	return n, err
+}
