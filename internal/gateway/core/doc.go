@@ -12,5 +12,6 @@
 // （在 retry）、不做熔断状态机（在 circuit）、不落库（只向 telemetry 发事件）。
 // 对拍基线：net/http/httputil.ReverseProxy（仅测试引用）。
 //
-// 计划任务：T1.4（请求侧）、T1.5（流式泵）、T1.6（契约测试）。
+// 来源任务：T1.4（请求侧：Request 快照、单次 attempt、自定义 Transport）；
+// 流式泵见 T1.5，契约测试集见 T1.6。
 package core
