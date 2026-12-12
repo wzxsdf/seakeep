@@ -323,11 +323,13 @@ func TestPump_ParityWithReverseProxy(t *testing.T) {
 	ours := via(NewProxy(mustURL(t, up.URL)), func() {})
 
 	tr := &http.Transport{DisableCompression: true}
+	target := mustURL(t, up.URL) // 只在测试 goroutine 解析一次；Rewrite 跑在代理 goroutine
 	rev := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			target := mustURL(t, up.URL) // Director 里解析：测试失败即 panic（编程错误口径）
-			req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
-			req.Host = target.Host
+		// Rewrite（Director 已弃用，staticcheck SA1019）：只换目标，其余保持
+		// ReverseProxy 的默认行为，这正是对拍基准的本意。
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = target.Host
 		},
 		FlushInterval: -1, // 立即 Flush，排除其缓冲对时序/分块的影响
 		Transport:     tr,
