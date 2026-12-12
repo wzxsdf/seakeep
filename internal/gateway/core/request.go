@@ -20,7 +20,8 @@ var ErrBodyTooLarge = errors.New("gateway: 请求体超过上限")
 // 构造完成后任何中间件都不得改写（AGENTS.md 不可协商项 1、C9）。
 type Request struct {
 	Method   string
-	Path     string // 已转义路径，如 /v1/messages
+	Path     string // 解码形式的路径，如 /v1/messages（%2F 已解为 /）
+	RawPath  string // 转义形式的路径（r.URL.EscapedPath()）；转发时原样使用，见 buildUpstreamRequest
 	RawQuery string // 原样保留，含 ?beta=true 之类
 	Header   http.Header
 	Body     []byte
@@ -45,7 +46,8 @@ func ReadRequest(r *http.Request, limit int64) (*Request, error) {
 	meta, metaErr := anthropic.ParseRequest(body)
 	return &Request{
 		Method:   r.Method,
-		Path:     r.URL.EscapedPath(),
+		Path:     r.URL.Path,
+		RawPath:  r.URL.EscapedPath(),
 		RawQuery: r.URL.RawQuery,
 		Header:   r.Header.Clone(),
 		Body:     body,

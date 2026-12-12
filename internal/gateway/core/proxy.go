@@ -86,7 +86,11 @@ func (p *Proxy) attempt(ctx context.Context, req *Request) (*http.Response, erro
 // 「必须原样转发」清单内，改写是为了 T1.5 泵能看到未压缩字节）。
 func buildUpstreamRequest(ctx context.Context, p *Proxy, snap *Request) (*http.Request, error) {
 	u := *p.Upstream // 复制值：绝不改写配置里的原对象
+	// 路径的两种形式都要设置：解码形式进 Path，转义形式进 RawPath（审查 major-1）——
+	// 只设 Path 会把快照里的 %2F 再转义一次成 %252F；RawPath 是 Path 的合法编码时
+	// u.String() 原样使用它，转义形式逐字节保留。
 	u.Path = joinPath(p.Upstream.Path, snap.Path)
+	u.RawPath = joinPath(p.Upstream.EscapedPath(), snap.RawPath)
 	u.RawQuery = snap.RawQuery
 	out, err := http.NewRequestWithContext(ctx, snap.Method, u.String(), bytes.NewReader(snap.Body))
 	if err != nil {
@@ -100,6 +104,8 @@ func buildUpstreamRequest(ctx context.Context, p *Proxy, snap *Request) (*http.R
 }
 
 // joinPath 拼上游基址路径与客户端路径：/api + /v1/messages → /api/v1/messages。
+// 注意：上游配置 URL 自带的 query 会被丢弃——u.RawQuery 一律取自请求快照
+// （审查 nit-2 记录）；当前配置形态没有带 query 的基址，若未来需要改为拼接。
 func joinPath(base, path string) string {
 	if base == "" {
 		return path
