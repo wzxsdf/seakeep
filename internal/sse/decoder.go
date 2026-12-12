@@ -14,10 +14,19 @@ import (
 // DefaultLineLimit 是单行长度上限的默认值：8 MiB（设计 §6.2：避免畸形上游撑爆内存）。
 const DefaultLineLimit = 8 << 20
 
+// DefaultFrameLimit 是单帧 data 累积上限的默认值：16 MiB（issue #2，评审 R3）。
+// 单行上限管住一行，帧上限管住「无数 data: 行不发空行」的无限累积；
+// 取单行的 2 倍：多行拼接是合法形态，配额给足余量。
+const DefaultFrameLimit = 16 << 20
+
 // ErrLineTooLong 表示某一行超过长度上限。经 fmt.Errorf 包装返回，用 errors.Is 判断。
 // 超限属于协议错误：解析器进入失败态，后续 Feed/Flush 持续返回该错误，
 // 不做恢复——畸形上游的字节边界已不可信。
 var ErrLineTooLong = errors.New("sse: 单行超过长度上限")
+
+// ErrFrameTooLong 表示单帧内 data 字段的累积超过帧级上限（issue #2，评审 R3）。
+// 语义与 ErrLineTooLong 相同：解析器进入失败态，后续调用恒返回此错误。
+var ErrFrameTooLong = errors.New("sse: 单帧 data 累积超过上限")
 
 // bomState 的取值：流开头的 BOM 判定尚未完成（BOM 可能被切块拆开，凑满 3 字节才能判定），
 // 或已完成判定。
@@ -57,6 +66,18 @@ func WithLineLimit(n int) Option {
 	}
 }
 
+// WithFrameLimit 设置单帧 data 累积上限（字节数，含每行追加的换行符）。
+// n <= 0 是编程错误，panic。issue #2 的帧级配额：无数 data: 行不发空行时，
+// dataBuf 仍受此上限约束。默认 DefaultFrameLimit。
+func WithFrameLimit(n int) Option {
+	return func(d *Decoder) {
+		if n <= 0 {
+			panic(fmt.Sprintf("sse: WithFrameLimit(%d)：上限必须为正数", n))
+		}
+		d.frameLimit = n
+	}
+}
+
 // Decoder 把字节流增量地切成完整的 SSE 事件。
 //
 // 用法：反复 Feed 上游字节并收集返回的完整事件（可能为空）；流结束时调用 Flush，
@@ -65,7 +86,8 @@ func WithLineLimit(n int) Option {
 // 并发性：Decoder 不是并发安全的。一条上游流只有一个读取方（gateway/core 的流式泵），
 // 不加锁是有意为之，转发路径上不值得为它付锁的开销。
 type Decoder struct {
-	lineLimit int
+	lineLimit  int
+	frameLimit int
 
 	// buf 是未消费缓冲：从 rawBase 到扫描点的全部字节。
 	// 它同时是下一个事件 Raw 的候选区，所以压缩时只丢已分发的前缀。
@@ -92,7 +114,7 @@ type Decoder struct {
 
 // NewDecoder 构造解析器；不传 Option 时行上限为 DefaultLineLimit。
 func NewDecoder(opts ...Option) *Decoder {
-	d := &Decoder{lineLimit: DefaultLineLimit}
+	d := &Decoder{lineLimit: DefaultLineLimit, frameLimit: DefaultFrameLimit}
 	for _, opt := range opts {
 		opt(d)
 	}

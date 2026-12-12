@@ -578,3 +578,41 @@ func TestProxy_EscapedPathPreserved(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildUpstreamRequest_StripsHopByHop 是 T1.4 审查 minor-2 的调用点断言：
+// TestStripHopByHop 只白盒钉住函数本身，变异删掉 buildUpstreamRequest 里的调用
+// 无人察觉（审查变异 M1 存活）。快照可能来自回放/chaos（含逐跳头），构造点必须二次防御。
+func TestBuildUpstreamRequest_StripsHopByHop(t *testing.T) {
+	up := mustURL(t, "http://127.0.0.1:9001")
+	snap := &Request{
+		Method: http.MethodPost,
+		Path:   "/v1/messages",
+		Header: http.Header{
+			"Connection":          []string{"X-Hop, Keep-Alive"},
+			"X-Hop":               []string{"listed"},
+			"Keep-Alive":          []string{"timeout=5"},
+			"Te":                  []string{"trailers"},
+			"Trailer":             []string{"X-Sum"},
+			"Transfer-Encoding":   []string{"chunked"},
+			"Upgrade":             []string{"h2c"},
+			"Proxy-Authorization": []string{"Basic ZmFrZQ=="},
+			"Anthropic-Version":   []string{"2023-06-01"}, // 端到端头，必须保留
+		},
+		Body: []byte("{}"),
+	}
+	out, err := buildUpstreamRequest(context.Background(), &Proxy{Upstream: up}, snap)
+	if err != nil {
+		t.Fatalf("buildUpstreamRequest: %v", err)
+	}
+	for _, k := range []string{
+		"Connection", "X-Hop", "Keep-Alive", "Te", "Trailer",
+		"Transfer-Encoding", "Upgrade", "Proxy-Authorization",
+	} {
+		if out.Header.Get(k) != "" {
+			t.Errorf("逐跳头 %s 未在构造点去除（minor-2）", k)
+		}
+	}
+	if out.Header.Get("Anthropic-Version") != "2023-06-01" {
+		t.Fatal("误删了端到端头")
+	}
+}

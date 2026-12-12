@@ -50,3 +50,17 @@ func TestNewTransport_Custom(t *testing.T) {
 			tr.TLSHandshakeTimeout, tr.IdleConnTimeout, tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
 	}
 }
+
+// TestNewTransport_ResponseHeaderTimeout 钉住 issue #11：响应头等待（ttft）默认
+// 120 s（§6.3，短于客户端 600 s 的 API_TIMEOUT_MS），且覆盖流式与非流式——
+// Transport 层不区分两者，行为面由 TestPump_ResponseHeaderTimeout 验证。
+func TestNewTransport_ResponseHeaderTimeout(t *testing.T) {
+	tr := NewTransport(TransportConfig{})
+	if tr.ResponseHeaderTimeout != 120*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 120s（issue #11）", tr.ResponseHeaderTimeout)
+	}
+	tr = NewTransport(TransportConfig{ResponseHeaderTimeout: 250 * time.Millisecond})
+	if tr.ResponseHeaderTimeout != 250*time.Millisecond {
+		t.Fatalf("自定义 ResponseHeaderTimeout 未生效: %v", tr.ResponseHeaderTimeout)
+	}
+}

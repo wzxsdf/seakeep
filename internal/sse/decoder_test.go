@@ -511,3 +511,87 @@ func TestDecoder_FlushDeliversCompleteFrames(t *testing.T) {
 		t.Fatalf("半帧应被丢弃：got (%#v, %v)", rest, err)
 	}
 }
+
+// dataFrame 构造单 data 行的帧：data 累积 = n+1（值 + 换行），分发后 Data = n 字节。
+func dataFrame(n int) []byte {
+	return []byte("data: " + strings.Repeat("x", n) + "\n\n")
+}
+
+// TestDecoder_FrameLimit 是 issue #2（评审 R3）的验收：帧级 data 配额。
+// 语义与行上限对齐——恰好等于上限放行，超 1 字节进入失败态且恒败。
+func TestDecoder_FrameLimit(t *testing.T) {
+	cases := []struct {
+		name       string
+		frameLimit int
+		input      []byte
+		wantErr    error
+		wantData   string // 无错时最后一个事件的 Data
+	}{
+		{"恰好等于帧上限放行", 64, dataFrame(63), nil, strings.Repeat("x", 63)},
+		{"超限一字节失败", 64, dataFrame(64), ErrFrameTooLong, ""},
+		{"多行累加超限", 64, append([]byte("data: "+strings.Repeat("x", 40)+"\n"), []byte("data: "+strings.Repeat("y", 40)+"\n\n")...), ErrFrameTooLong, ""},
+		{"多帧各自恰好不累计", 64, append(dataFrame(63), dataFrame(63)...), nil, strings.Repeat("x", 63)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewDecoder(WithFrameLimit(tc.frameLimit))
+			evs, err := d.Feed(tc.input)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				// 失败态保持：后续任何 Feed 恒返回同一错误
+				if _, err2 := d.Feed([]byte("data: y\n\n")); !errors.Is(err2, tc.wantErr) {
+					t.Fatalf("失败态未保持: %v", err2)
+				}
+				if _, err3 := d.Flush(); !errors.Is(err3, tc.wantErr) {
+					t.Fatalf("失败态未保持（Flush）: %v", err3)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("意外失败: %v", err)
+			}
+			if n := len(evs); n == 0 || string(evs[n-1].Data) != tc.wantData {
+				t.Fatalf("最后事件 Data = %q, want %q", evs, tc.wantData)
+			}
+		})
+	}
+}
+
+func TestDecoder_FrameLimitDefaultsAndOptions(t *testing.T) {
+	if got := NewDecoder().frameLimit; got != DefaultFrameLimit {
+		t.Fatalf("默认帧上限 = %d, want %d", got, DefaultFrameLimit)
+	}
+	if DefaultFrameLimit != 16<<20 {
+		t.Fatalf("DefaultFrameLimit = %d, want 16 MiB（2 倍单行上限，任务包口径）", DefaultFrameLimit)
+	}
+	if got := NewDecoder(WithFrameLimit(1024)).frameLimit; got != 1024 {
+		t.Fatalf("WithFrameLimit 未生效: %d", got)
+	}
+}
+
+func TestDecoder_FrameLimitAcrossChunks(t *testing.T) {
+	// 跨 Feed 分块的同一超限帧必须同样失败（切块不变性的错误路径面）。
+	frame := dataFrame(64) // 上限 64，累积 65 > 64
+	d := NewDecoder(WithFrameLimit(64))
+	var err error
+	for i := 0; i < len(frame) && err == nil; i++ {
+		_, err = d.Feed(frame[i : i+1])
+	}
+	if !errors.Is(err, ErrFrameTooLong) {
+		t.Fatalf("分块喂入时 err = %v, want ErrFrameTooLong", err)
+	}
+	// 对照：同一帧、更大上限、同样逐字节切块 → 正常交付
+	d2 := NewDecoder(WithFrameLimit(65))
+	for i := 0; i < len(frame); i++ {
+		_, err = d2.Feed(frame[i : i+1])
+		if err != nil {
+			t.Fatalf("恰好等于上限时意外失败: %v", err)
+		}
+	}
+	evs, err := d2.Flush()
+	if err != nil || len(evs) != 1 || string(evs[0].Data) != strings.Repeat("x", 64) {
+		t.Fatalf("恰好上限应交付完整事件: (%v, %v)", evs, err)
+	}
+}

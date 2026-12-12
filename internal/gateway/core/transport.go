@@ -18,11 +18,12 @@ const (
 
 // TransportConfig 是出站传输层的可调参数；零值（或负值）字段取默认值。
 type TransportConfig struct {
-	DialTimeout         time.Duration
-	TLSHandshakeTimeout time.Duration
-	IdleConnTimeout     time.Duration
-	MaxIdleConns        int
-	MaxIdleConnsPerHost int
+	DialTimeout           time.Duration
+	TLSHandshakeTimeout   time.Duration
+	IdleConnTimeout       time.Duration
+	MaxIdleConns          int
+	MaxIdleConnsPerHost   int
+	ResponseHeaderTimeout time.Duration // ttft：发出请求到上游响应头（issue #11，§6.3）
 }
 
 func (c TransportConfig) fill() TransportConfig {

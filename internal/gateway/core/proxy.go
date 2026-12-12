@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/wzxsdf/seakeep/internal/sse"
 )
 
 // Proxy 是单上游的代理核心（T1.4 只有单次 attempt；attempt 循环与重试在 T3.x）。
@@ -17,6 +20,12 @@ type Proxy struct {
 	Upstream *url.URL
 	Client   *http.Client
 	Limit    int64
+
+	// T1.5 起的可观测与可调参数（nil/零值安全）。
+	OnStreamEvent func(sse.Event)  // 每个解析出的完整 SSE 事件回调（遥测 tap 接驳点）
+	OnPumpDone    func(PumpResult) // 流式泵收尾回调（截断/错误信息在此）
+	WriteTimeout   time.Duration   // 泵向客户端单次写的超时；<=0 取 DefaultWriteTimeout
+	NonStreamLimit int64           // 非流式响应缓冲上限；<=0 取 DefaultNonStreamLimit
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
