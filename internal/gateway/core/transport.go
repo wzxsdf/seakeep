@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-// 传输层默认值：connect 段 10s 取自设计 §6.3 的四段超时表；
+// 传输层默认值：connect 段 10s 与 ttft 段 120s 取自设计 §6.3 的四段超时表
+// （ttft 必须短于客户端 API_TIMEOUT_MS 默认 600 s，网关先失败才能重试，issue #11）；
 // 连接池给单机多上游留余量，PerHost 16 覆盖典型并发行（并发准入上限由 T3.x 专门管）。
 const (
 	defaultDialTimeout    = 10 * time.Second
@@ -14,6 +15,9 @@ const (
 	defaultIdleConn       = 90 * time.Second
 	defaultMaxIdleConns   = 128
 	defaultMaxIdlePerHost = 16
+	// defaultResponseHeaderTimeout 覆盖流式与非流式：Transport 层不区分两者，
+	// 流内空闲（stream_idle 150s）与总时长（30min）归 T3.3 的泵内超时管。
+	defaultResponseHeaderTimeout = 120 * time.Second
 )
 
 // TransportConfig 是出站传输层的可调参数；零值（或负值）字段取默认值。
@@ -42,6 +46,9 @@ func (c TransportConfig) fill() TransportConfig {
 	if c.MaxIdleConnsPerHost <= 0 {
 		c.MaxIdleConnsPerHost = defaultMaxIdlePerHost
 	}
+	if c.ResponseHeaderTimeout <= 0 {
+		c.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
 	return c
 }
 
@@ -64,5 +71,6 @@ func NewTransport(cfg TransportConfig) *http.Transport {
 		TLSHandshakeTimeout:   cfg.TLSHandshakeTimeout,
 		ExpectContinueTimeout: time.Second,
 		DisableCompression:    true,
+		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
 	}
 }
