@@ -582,16 +582,18 @@ func TestDecoder_FrameLimitAcrossChunks(t *testing.T) {
 	if !errors.Is(err, ErrFrameTooLong) {
 		t.Fatalf("分块喂入时 err = %v, want ErrFrameTooLong", err)
 	}
-	// 对照：同一帧、更大上限、同样逐字节切块 → 正常交付
+	// 对照：同一帧、恰好上限（累积 65 == 上限 65）、同样逐字节切块 → 正常交付
 	d2 := NewDecoder(WithFrameLimit(65))
+	var evs []Event
 	for i := 0; i < len(frame); i++ {
-		_, err = d2.Feed(frame[i : i+1])
-		if err != nil {
-			t.Fatalf("恰好等于上限时意外失败: %v", err)
+		got, ferr := d2.Feed(frame[i : i+1])
+		if ferr != nil {
+			t.Fatalf("恰好等于上限时意外失败: %v", ferr)
 		}
+		evs = append(evs, got...)
 	}
-	evs, err := d2.Flush()
-	if err != nil || len(evs) != 1 || string(evs[0].Data) != strings.Repeat("x", 64) {
-		t.Fatalf("恰好上限应交付完整事件: (%v, %v)", evs, err)
+	rest, err := d2.Flush() // 完整帧已在 Feed 内分发，Flush 应无残余
+	if err != nil || len(rest) != 0 || len(evs) != 1 || string(evs[0].Data) != strings.Repeat("x", 64) {
+		t.Fatalf("恰好上限应交付完整事件: (evs=%v, rest=%v, err=%v)", evs, rest, err)
 	}
 }

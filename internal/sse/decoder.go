@@ -162,6 +162,9 @@ func (d *Decoder) Feed(chunk []byte) ([]Event, error) {
 			if ev, ok := d.handleLine(d.buf[d.lineStart:d.crPos], d.pos); ok {
 				events = append(events, ev)
 			}
+			if d.err != nil { // 帧配额超限在 handleLine 内置失败态
+				return normalize(events), d.err
+			}
 			d.lineStart = d.pos
 			continue
 		}
@@ -196,6 +199,9 @@ func (d *Decoder) Feed(chunk []byte) ([]Event, error) {
 		if ev, ok := d.handleLine(d.buf[d.lineStart:i], d.pos); ok {
 			events = append(events, ev)
 		}
+		if d.err != nil { // 帧配额超限在 handleLine 内置失败态
+			return normalize(events), d.err
+		}
 		d.lineStart = d.pos
 	}
 	d.compact()
@@ -228,6 +234,9 @@ func (d *Decoder) Flush() ([]Event, error) {
 		d.crPending = false
 		if ev, ok := d.handleLine(line, d.crPos+1); ok {
 			events = append(events, ev)
+		}
+		if d.err != nil {
+			return normalize(events), d.err
 		}
 	}
 	d.buf = d.buf[:0]
@@ -310,6 +319,12 @@ func (d *Decoder) handleLine(line []byte, rawEnd int) (Event, bool) {
 	case "data":
 		d.dataBuf = append(d.dataBuf, value...)
 		d.dataBuf = append(d.dataBuf, '\n')
+		// 帧级配额（issue #2）：无数 data: 行不发空行时，dataBuf 仍必须有界
+		// （AGENTS：禁止无上限缓冲）。判定在追加之后——恰好等于上限放行，超限失败。
+		if len(d.dataBuf) > d.frameLimit {
+			d.err = fmt.Errorf("sse: 单帧 data %d 字节，超过上限 %d：%w",
+				len(d.dataBuf), d.frameLimit, ErrFrameTooLong)
+		}
 	case "id":
 		if bytes.IndexByte(value, 0) < 0 && string(value) != d.idBuf { // 含 NUL 的 id 行整体忽略（标准）
 			d.idBuf = string(value)
