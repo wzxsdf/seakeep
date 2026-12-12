@@ -542,3 +542,39 @@ func TestProxy_ConcurrentRequests(t *testing.T) {
 		}
 	}
 }
+
+// TestProxy_EscapedPathPreserved 是审查 major-1 的回归测试：路径的转义形式
+// 必须原样到达上游——%2F 是路径语义的一部分，被二次转义成 %252F 就是字节失真
+// （验收 2「路径保留」含转义形式）。
+func TestProxy_EscapedPathPreserved(t *testing.T) {
+	ts, get := newCaptureUpstream(t)
+	proxyTS, _ := startProxy(t, mustURL(t, ts.URL))
+
+	cases := []struct {
+		name      string
+		target    string
+		wantPath  string
+		wantQuery string
+	}{
+		{"路径里的 %2F 原样保留", "/v1/messages%2Fx?beta=true", "/v1/messages%2Fx", "beta=true"},
+		{"路径里的 %20 原样保留", "/v1/messages%20x?beta=true", "/v1/messages%20x", "beta=true"},
+		{"普通路径不受影响", "/v1/messages?beta=true", "/v1/messages", "beta=true"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := http.Post(proxyTS.URL+tc.target, "application/json", strings.NewReader(matrixBody))
+			if err != nil {
+				t.Fatalf("请求经代理失败: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			got := get()
+			if got.path != tc.wantPath {
+				t.Fatalf("上游收到路径 %q, want %q（转义形式必须原样）", got.path, tc.wantPath)
+			}
+			if got.rawQuery != tc.wantQuery {
+				t.Fatalf("上游收到查询串 %q, want %q", got.rawQuery, tc.wantQuery)
+			}
+		})
+	}
+}
