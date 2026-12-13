@@ -3,10 +3,11 @@ package core
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -33,6 +34,13 @@ func newEventStreamUpstream(t *testing.T, frames [][]byte, gap time.Duration) (*
 	var times []time.Time
 	done := make(chan struct{})
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 带真实长度的 Content-Length：流式路径必须剥掉（§6.1 dropCL，审查 minor-3
+		// 的回归陷阱——若代理漏剥，readAllViaProxy 的断言会抓到）
+		total := 0
+		for _, f := range frames {
+			total += len(f)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(total))
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
@@ -103,6 +111,13 @@ func readAllViaProxy(t *testing.T, target string) []byte {
 		t.Fatalf("Post %s: %v", target, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// minor-3 回归：SSE 响应不得携带 Content-Length（§6.1 流式无定长，代理必须剥掉；
+	// 上游 newEventStreamUpstream 特意带了真实 CL）
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "text/event-stream") {
+		if cl := resp.Header.Get("Content-Length"); cl != "" {
+			t.Errorf("流式响应带 Content-Length %q（dropCL 未生效）", cl)
+		}
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("读响应流: %v", err)
@@ -455,75 +470,100 @@ func TestPump_ResponseHeaderTimeout(t *testing.T) {
 	}
 }
 
-// TestPump_WriteTimeoutStopsStream：客户端停止读取时，写超时必须掐断泵并上报
-// 错误，上游连接随之关闭——不悬挂（§6.1 写超时）。
-func TestPump_WriteTimeoutStopsStream(t *testing.T) {
-	upstreamDone := make(chan struct{})
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		fl, _ := w.(http.Flusher)
-		frame := sseFrame("bulk", strings.Repeat("x", 2048))
-		for i := 0; i < 512; i++ { // 1 MiB，无间隔：灌满客户端 TCP 缓冲
-			if _, err := w.Write(frame); err != nil {
-				break
+// synthWriter 是平台无关的合成 ResponseWriter：Write 可阻塞到写截止，用于直测
+// pumpStream 的写超时语义——不依赖真实 TCP 缓冲的大小（审查 critical-1：
+// Linux 回环自动调优能把 1 MiB 全吞下，旧测试在 ubuntu 必然失真）。
+type synthWriter struct {
+	header    http.Header
+	status    int
+	deadline  time.Time // 最近一次 SetWriteDeadline 的值（含清零）
+	deadlineN int       // SetWriteDeadline 调用次数
+	blocking  bool      // Write 是否模拟「客户端停止读取」
+	release   chan struct{}
+	flushErr  error // FlushError 返回值
+}
+
+func (s *synthWriter) Header() http.Header  { return s.header }
+func (s *synthWriter) WriteHeader(code int) { s.status = code }
+func (s *synthWriter) Write(p []byte) (int, error) {
+	if s.blocking {
+		// 模拟卡死的客户端：等到写截止（超一点点余量）才返回错误——
+		// 与真 socket 上 Write 越过 deadline 的行为同形
+		if d := time.Until(s.deadline); d > 0 {
+			select {
+			case <-s.release:
+			case <-time.After(d + 5*time.Millisecond):
 			}
-			if fl != nil {
-				fl.Flush()
-			}
 		}
-		close(upstreamDone)
-	}))
-	t.Cleanup(up.Close)
+		return 0, errors.New("synthetic: write deadline exceeded")
+	}
+	return len(p), nil
+}
+func (s *synthWriter) SetWriteDeadline(t time.Time) error {
+	s.deadline, s.deadlineN = t, s.deadlineN+1
+	return nil
+}
+func (s *synthWriter) Flush()            {}
+func (s *synthWriter) FlushError() error { return s.flushErr }
 
-	p2 := NewProxy(mustURL(t, up.URL))
-	p2.WriteTimeout = 100 * time.Millisecond
-	var mu sync.Mutex
-	var results []PumpResult
-	p2.OnPumpDone = func(r PumpResult) {
-		mu.Lock()
-		results = append(results, r)
-		mu.Unlock()
+// TestPump_WriteTimeoutFires：写截止必须在「写+冲」窗口内触发并上报（critical-1 的
+// 平台无关回归——旧版靠灌满 TCP 缓冲，Linux 上永不触发）。
+func TestPump_WriteTimeoutFires(t *testing.T) {
+	w := &synthWriter{header: http.Header{}, release: make(chan struct{}), blocking: true}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("x"), 4096))),
 	}
-	ts := httptest.NewServer(p2)
-	t.Cleanup(func() { p2.Client.CloseIdleConnections(); ts.Close() })
-
-	// 不读体的客户端：裸 TCP 发请求后挂起，让代理的 Write 阻塞至超时。
-	host := strings.TrimPrefix(ts.URL, "http://")
-	conn, err := net.Dial("tcp", host)
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	req := "POST /v1/messages HTTP/1.1\r\nHost: " + host +
-		"\r\nContent-Type: application/json\r\nContent-Length: " +
-		strconv.Itoa(len(matrixBody)) + "\r\n\r\n" + matrixBody
-	if _, err := conn.Write([]byte(req)); err != nil {
-		t.Fatalf("写请求: %v", err)
-	}
-
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		mu.Lock()
-		n := len(results)
-		mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("写超时未在 3 s 内收尾（泵悬挂）")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	mu.Lock()
-	res := results[0]
-	mu.Unlock()
+	res := pumpStream(context.Background(), w, resp, 50*time.Millisecond, nil)
 	if res.Err == nil {
-		t.Fatal("写超时必须以错误收尾")
+		t.Fatal("写卡死必须在写截止处失败（critical-1）")
 	}
-	select {
-	case <-upstreamDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("写超时后上游 3 s 内未关闭")
+	if w.deadlineN == 0 {
+		t.Fatal("SetWriteDeadline 从未被调用")
+	}
+}
+
+// TestPump_WriteDeadlineDoesNotCoverReadGaps 是 major-1a 的回归：写截止只覆盖
+// 「写+冲」，上游帧间隔（Read 阻塞段）不计入——帧间隔 > 写超时的健康流必须完整送达
+// （长 thinking 间隙靠 ping 保活的正是这种形态）。旧实现会在第 2 帧误杀。
+func TestPump_WriteDeadlineDoesNotCoverReadGaps(t *testing.T) {
+	frames := [][]byte{
+		sseFrame("message_start", "{}"),
+		sseFrame("ping", "{}"),
+		sseFrame("message_stop", "{}"),
+	}
+	up, _, done := newEventStreamUpstream(t, frames, 150*time.Millisecond) // 间隔 ≫ 50ms 写超时
+	proxyTS, p, getR, _ := startPumpProxy(t, mustURL(t, up.URL))
+	p.WriteTimeout = 50 * time.Millisecond
+
+	got := readAllViaProxy(t, proxyTS.URL)
+	<-done
+	if want := bytes.Join(frames, nil); !bytes.Equal(got, want) {
+		t.Fatalf("健康流被写超时误杀：客户端 %d 字节 / 上游产出 %d 字节（major-1a）", len(got), len(want))
+	}
+	rs := waitForPumpResults(t, getR, 1, 2*time.Second)
+	if rs[0].Err != nil || rs[0].Truncated {
+		t.Fatalf("健康流必须干净收尾: %+v", rs[0])
+	}
+}
+
+// TestPump_FlushErrorSurfaces 是 major-1b 的回归：net/http 的 response.Flush
+// 丢弃错误（Go 源码 Flush() { FlushError() }），泵必须用 FlushError 取真实写错误，
+// 否则写超时/断连会被误记成干净截断。
+func TestPump_FlushErrorSurfaces(t *testing.T) {
+	w := &synthWriter{
+		header:   http.Header{},
+		release:  make(chan struct{}),
+		flushErr: errors.New("synthetic: client gone"),
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(sseFrame("message_start", "{}"))),
+	}
+	res := pumpStream(context.Background(), w, resp, time.Second, nil)
+	if res.Err == nil {
+		t.Fatal("FlushError 的真实写错误必须进 PumpResult.Err（major-1b）")
 	}
 }

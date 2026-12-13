@@ -63,20 +63,33 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 	}
 
 	buf := make([]byte, 32*1024)
-	for {
-		// 写超时：客户端停止读取时 Write 失败退出（§6.1）。写截止用 time.Now，
-		// testutil 迁移挂账（T3.1）与 T1.3 Recorder 同源。
+	// writeChunk 把「写+冲」放进同一个写截止窗口：armed 紧贴 Write、Flush 之后清零
+	// ——Read 的阻塞段（上游帧间隔，长 thinking 靠 ping 保活的正是这种）绝不计入，
+	// 健康流不会被误杀（审查 major-1a）。
+	writeChunk := func(chunk []byte) error {
 		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		var err error
+		if _, err = w.Write(chunk); err == nil {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush() // C2：有字节就给，绝不攒批；Flush 强制 2048 B 缓冲触网，小帧同样受写截止约束
+				// net/http 的 response.Flush 丢弃错误（Go 源码：Flush() { FlushError() }），
+				// 必须用 FlushError 断言取真实写错误，否则写超时会被误记成干净截断（major-1b）
+				if fe, ok := fl.(interface{ FlushError() error }); ok {
+					err = fe.FlushError()
+				}
+			}
+		}
+		_ = rc.SetWriteDeadline(time.Time{}) // 清零：下一轮 Read 不受本窗口约束
+		return err
+	}
+	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			res.Bytes += int64(n)
-			if _, werr := w.Write(chunk); werr != nil {
-				res.Err = fmt.Errorf("gateway: 写客户端失败: %w", werr) // 客户端断开走这里
+			if werr := writeChunk(chunk); werr != nil {
+				res.Err = fmt.Errorf("gateway: 写客户端失败: %w", werr) // 客户端断开/写超时走这里
 				return res
-			}
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush() // C2：有字节就给，绝不攒批
 			}
 			evs, ferr := dec.Feed(chunk)
 			handle(evs, ferr)
