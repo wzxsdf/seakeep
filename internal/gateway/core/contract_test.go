@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/wzxsdf/seakeep/internal/mock"
@@ -172,8 +174,8 @@ func TestContract_C3_EventSequenceComplete(t *testing.T) {
 	})
 }
 
-// TestContract_C4_PingVerbatim（C4）：长思考形态——ping 是唯一流量，必须原样
-// 透传；被过滤会触发客户端空闲看门狗。
+// TestContract_C4_PingVerbatim（C4）：长思考阶段 ping 可能是唯一的保活流量，
+// 必须原样透传；被过滤会触发客户端空闲看门狗。
 func TestContract_C4_PingVerbatim(t *testing.T) {
 	ping := sseFrame("ping", `{"type":"ping"}`)
 	frames := [][]byte{
@@ -378,6 +380,20 @@ func TestContract_C10_GatewayErrorShape(t *testing.T) {
 			http.Header{"Content-Type": []string{"application/json"}}, []byte(matrixBody))
 		defer func() { _ = resp.Body.Close() }()
 		assertGatewayError(t, resp, http.StatusBadGateway, "api_error", "true")
+	})
+	t.Run("400读取请求体失败", func(t *testing.T) {
+		up, _ := newCaptureUpstream(t)
+		p := NewProxy(mustURL(t, up.URL))
+		// 客户端上传中断的确定性等价物：请求体读取直接报错（直打 ServeHTTP，
+		// 不经网络——审查 minor-2 要求把任务包 C10 承诺的 400 形态补齐）
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		req.Header.Set("Content-Type", "application/json")
+		req.Body = io.NopCloser(iotest.ErrReader(errors.New("synthetic: 客户端上传中断")))
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		resp := rec.Result()
+		defer func() { _ = resp.Body.Close() }()
+		assertGatewayError(t, resp, http.StatusBadRequest, "invalid_request_error", "false")
 	})
 }
 

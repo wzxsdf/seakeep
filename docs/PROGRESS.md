@@ -75,7 +75,7 @@
 | T1.3 mock 假上游 | ✅ done | PR #6/#7 已合并（2026-12-10）；2026-12-11 事后审计达标；major-1 数据竞争修复 PR #9 已合并（2026-12-11，issue #8 关闭） |
 | T1.4 代理核心·请求侧 | ✅ done | PR #10 已合并（2026-12-12，squash → 1092cc9）：一轮审查 Request changes 后处置完毕（major-1 修复 + minor-1 开 issue），覆盖率 89.4%→89.9% |
 | T1.5 代理核心·流式泵 | ✅ done | PR #12 已合并（2026-12-13 → `47966c7`）：一轮 Request changes 审查处置完毕（critical-1 CI 红灯 + major-1 写截止语义重排 + minor-1/2/3），终态覆盖率 core 90.5%/sse 97.2%、实现 239 行；**并入挂账随合并自动关闭**（issue #2 sse 帧配额选 A、issue #11 响应头超时 120s、minor-2 调用点断言） |
-| T1.6 契约测试集 | 🔄 in-review | PR #13（2026-12-13）：13 条 `TestContract_*`（C1–C10/C12–C14）黑盒固化 + mock↔泵端到端（T1.5 挂账兑现）；**变异抽样 3/3 全被抓**（丢 beta 值→C5、system 合并→C8、retry-after 日期→C6）；覆盖表落真实测试名（C11 留 T3.3/T4.6）；零实现 diff、528 行测试，make check 全绿 |
+| T1.6 契约测试集 | 🔄 in-review | PR #13（2026-12-13）：13 条 `TestContract_*`（C1–C10/C12–C14）黑盒固化 + mock↔泵端到端（T1.5 挂账兑现）；**变异抽样 3/3 全被抓**（丢 beta 值→C5、system 合并→C8、retry-after 日期→C6）；覆盖表落真实测试名（C11 留 T3.3/T4.6）；一轮审查 **Approve**——2 minor 已处置（C10 补 400 子用例共 15 测试；变异「不受累」说法按全包实测更正），nit-1 记挂账、nit-2 已改 |
 
 ## 挂账与待决
 
@@ -89,6 +89,7 @@
 - testutil 迁移挂账（T3.1）：T1.1 的 math/rand、T1.2 的 RetryAfter now 参数、T1.3 的 Recorder time.Now（审计 minor-3）、T1.4 测试的固定种子 math/rand、T1.5 泵写截止 time.Now，届时统一接入注入接口
 - [issue #11](https://github.com/wzxsdf/seakeep/issues/11)：上游响应头超时缺失（T1.4 审查 minor-1）→ ✅ 已随 PR #12 合并落地并关闭（2026-12-13；`ResponseHeaderTimeout` 默认 120s，覆盖非流式）；流内 idle/总时长超时归 T3.3
 - **T1.4 审查 minor-2**：请求侧逐跳头剥离只有白盒测试、无调用点行为断言（变异 M1 存活）→ ✅ 已随 PR #12 合并落地并关闭（2026-12-13；`TestBuildUpstreamRequest_StripsHopByHop`，新增函数不改既有测试）
+- **T1.6 审查 nit-1（挂账）**：契约测试复用同包行为测试文件的 10 个 helper（`mustURL`/`startProxy`/`newCaptureUpstream`/`sseFrame`/`readFrameArrivals` 等），行为层重构获授权、会连带契约层编译失败 → M1 出口前抽到中立文件 `testing_helpers_test.go`
 - count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
 
 ## 排期位置与保险
