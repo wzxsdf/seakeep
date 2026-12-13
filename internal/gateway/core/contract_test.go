@@ -494,8 +494,8 @@ func TestProxy_MockUpstreamEndToEnd(t *testing.T) {
 		})
 		return ts.URL
 	}
-	refURL := startMock()          // 参考侧：mock 直连
-	behindURL := startMock()       // 被测侧：Proxy → mock
+	refURL := startMock()    // 参考侧：mock 直连
+	behindURL := startMock() // 被测侧：Proxy → mock
 	proxyTS, _, getR, getE := startPumpProxy(t, mustURL(t, behindURL))
 
 	want := readAllViaProxy(t, refURL)
