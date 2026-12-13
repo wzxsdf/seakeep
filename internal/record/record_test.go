@@ -66,15 +66,6 @@ func fileNames(m map[string]string) []string {
 	return names
 }
 
-// contentWire 是落盘 content 字段的读回形状（与 doc.go 格式契约对应）。
-type contentWire struct {
-	RequestBody      string `json:"request_body"`
-	RequestEncoding  string `json:"request_encoding"`
-	ResponseBody     string `json:"response_body"`
-	ResponseEncoding string `json:"response_encoding"`
-	Truncated        bool   `json:"truncated"`
-}
-
 // TestRecord_ContentOff_SentinelNeverLands 是验收 1：content: off 时，调用方即便
 // 误填内容，落盘文件也不得出现任何提示词文本（哨兵字符串 + content 字段全查）。
 func TestRecord_ContentOff_SentinelNeverLands(t *testing.T) {
@@ -176,7 +167,7 @@ func TestRedact_TableDriven(t *testing.T) {
 		{"ec-private-key", "private-key", "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEfake\n-----END EC PRIVATE KEY-----"},
 		{"jwt", "jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"},
 		{"aws-akia", "aws-access-key", "AKIAIOSFODNN7EXAMPLE"},
-		{"aws-asia-temp", "aws-access-key", "ASIAXYZABCDEF123456"},
+		{"aws-asia-temp", "aws-access-key", "ASIAXYZABCDEFG123456"},
 	}
 	t.Run("命中替换", func(t *testing.T) {
 		for _, tc := range cases {
@@ -286,19 +277,18 @@ func TestRecord_DropCountOnWriteFailure(t *testing.T) {
 	}
 }
 
-// TestRecord_ContentTruncatedAtLimit 是口径 2：content 超过 DefaultContentLimit
-// 截断并标记 truncated——防无上限缓冲。
+// TestRecord_ContentTruncatedAtLimit 是口径 2：content 超限截断并标记 truncated
+// ——防无上限缓冲。注入小上限（语义与默认 32 MiB 相同，避免 -race 下灌 32 MiB）。
 func TestRecord_ContentTruncatedAtLimit(t *testing.T) {
 	dir := t.TempDir()
-	rec, err := New(Config{Dir: dir, Content: true})
+	rec, err := New(Config{Dir: dir, Content: true, ContentLimit: 100})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	big := bytes.Repeat([]byte("a"), DefaultContentLimit+1) // 超 1 字节
 	rec.Record(RequestRecord{
 		Status: 200,
 		Content: &ContentRecord{
-			RequestBody:  big,
+			RequestBody:  bytes.Repeat([]byte("a"), 101), // 超 1 字节
 			ResponseBody: []byte("small"),
 		},
 	})
@@ -320,8 +310,14 @@ func TestRecord_ContentTruncatedAtLimit(t *testing.T) {
 	if !got.Content.Truncated {
 		t.Fatal("超限必须标记 truncated")
 	}
-	if got.Content.RequestBody != strings.Repeat("a", DefaultContentLimit) {
-		t.Fatalf("截断后长度 = %d, want %d", len(got.Content.RequestBody), DefaultContentLimit)
+	if got.Content.RequestBody != strings.Repeat("a", 100) {
+		t.Fatalf("截断后长度 = %d, want 100", len(got.Content.RequestBody))
+	}
+	if got.Content.ResponseBody != "small" {
+		t.Fatalf("未超限的 body 不应被截断: %q", got.Content.ResponseBody)
+	}
+	if DefaultContentLimit != 32<<20 {
+		t.Fatalf("DefaultContentLimit = %d, want 32 MiB（口径 2）", DefaultContentLimit)
 	}
 }
 

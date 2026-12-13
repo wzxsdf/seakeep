@@ -1,16 +1,22 @@
 package record
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // DefaultContentLimit 是 content: on 时单个 body 的截断上限：32 MiB，
 // 与请求体读入上限（gateway/core）、mock 请求体上限同口径——防无上限缓冲。
 const DefaultContentLimit = 32 << 20
+
+// dayFormat 是按日滚动的文件名日期段（UTC——与行内 time 字段同一时区，口径 3）。
+const dayFormat = "20060102"
 
 // Config 是录制器配置。
 type Config struct {
@@ -21,54 +27,91 @@ type Config struct {
 	Content bool
 	// Now 返回当前时刻；nil 取 time.Now。时间戳与按日滚动共用（测试注入固定时钟）。
 	Now func() time.Time
+	// ContentLimit 是 content: on 时单个 body 的截断上限；<=0 取 DefaultContentLimit
+	//（32 MiB）。测试用小值验证截断语义，不必灌 32 MiB。
+	ContentLimit int64
 }
 
-// Recorder 把每个请求写成一行 JSONL（格式契约见包注释）。
+// Recorder 把每个请求写成一行 JSONL（格式契约见包注释）。写失败丢弃并计数，
+// 绝不阻塞或失败请求（契约 3「遥测不影响请求」）。写路径串行（mu）：JSONL 行序
+// 即请求收尾序，录制器自身不并发分发——并发收口由调用方（serve 适配层）保证。
 type Recorder struct {
 	mu      sync.Mutex
 	cfg     Config
 	file    *os.File
-	enc     *json.Encoder
-	day     string // 当前 file 对应的 UTC 日期（YYYYMMDD）
+	enc     *json.Encoder // 当前文件的编码器（SetEscapeHTML(false)，口径 4）
+	day     string        // 当前 file 对应的 UTC 日期（YYYYMMDD）
 	dropped atomic.Int64
 }
 
 // New 打开当日录制文件；Dir 为空时返回不落盘的空实现（非 nil，调用方无需判空）。
+// 目录不可用时显式报错——调用方应在启动期发现，而不是静默丢数据。
 func New(cfg Config) (*Recorder, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Recorder{cfg: cfg}, nil
+	r := &Recorder{cfg: cfg}
+	if cfg.Dir == "" {
+		return r, nil
+	}
+	if err := r.openDayLocked(cfg.Now().UTC().Format(dayFormat)); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// dayFile 是按日滚动的文件路径：record-YYYYMMDD.jsonl。
+func dayFile(dir, day string) string {
+	return filepath.Join(dir, "record-"+day+".jsonl")
+}
+
+// openDayLocked 关旧开新。O_APPEND：同日重启续写，不丢历史（mock 用 O_TRUNC 是
+// 「每次运行重新录」的语义，录制器是长期旁路，语义不同）。
+func (r *Recorder) openDayLocked(day string) error {
+	f, err := os.OpenFile(dayFile(r.cfg.Dir, day), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if r.file != nil {
+		_ = r.file.Close()
+	}
+	r.file = f
+	r.day = day
+	r.enc = json.NewEncoder(f)
+	r.enc.SetEscapeHTML(false) // 口径 4：金样本回放等价（\u003c 解码同 <），可读性优先
+	return nil
 }
 
 // RequestRecord 是一行 = 一次请求收尾的全部元数据（字段来源见包注释表格）。
 // Content 仅在配置 content: on 且调用方填入时落盘；content: off 时录制器
 // 无条件剥离（默认不存内容，防调用方误填）。
 type RequestRecord struct {
-	Time            string // UTC RFC3339Nano；录制器盖戳，调用方无需填
-	Method          string `json:"method,omitempty"`
-	Path            string `json:"path,omitempty"`
-	Query           string `json:"query,omitempty"`
-	SessionID       string `json:"session_id,omitempty"`
-	AgentID         string `json:"agent_id,omitempty"`
-	ParentAgentID   string `json:"parent_agent_id,omitempty"`
-	ClientRequestID string `json:"client_request_id,omitempty"`
-	Traceparent     string `json:"traceparent,omitempty"`
-	PromptID        string `json:"prompt_id,omitempty"`
-	RequestClass    string `json:"request_class,omitempty"`
-	Model           string `json:"model,omitempty"`
-	Stream          bool   `json:"stream,omitempty"`
-	MaxTokens       int64  `json:"max_tokens,omitempty"`
-	EstInputTokens  int    `json:"est_input_tokens,omitempty"`
-	RequestBytes    int64  `json:"request_bytes,omitempty"`
-	Status          int    `json:"status,omitempty"`
-	RespContentType string `json:"resp_content_type,omitempty"`
-	RespBytes       int64  `json:"resp_bytes,omitempty"`
-	Events          int    `json:"events,omitempty"`
-	ParseErrs       int    `json:"parse_errs,omitempty"`
-	Truncated       bool   `json:"truncated,omitempty"`
-	DurationMS      int64  `json:"duration_ms,omitempty"`
-	Content         *ContentRecord
+	Time string `json:"time"` // UTC RFC3339Nano；录制器盖戳，调用方无需填
+	// Content 是输入形态（原始字节），不直接落盘——线上形状由 line.Content
+	//（编码/脱敏后的 contentLine）提供，故这里打 json:"-"。
+	Method          string         `json:"method,omitempty"`
+	Path            string         `json:"path,omitempty"`
+	Query           string         `json:"query,omitempty"`
+	SessionID       string         `json:"session_id,omitempty"`
+	AgentID         string         `json:"agent_id,omitempty"`
+	ParentAgentID   string         `json:"parent_agent_id,omitempty"`
+	ClientRequestID string         `json:"client_request_id,omitempty"`
+	Traceparent     string         `json:"traceparent,omitempty"`
+	PromptID        string         `json:"prompt_id,omitempty"`
+	RequestClass    string         `json:"request_class,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Stream          bool           `json:"stream,omitempty"`
+	MaxTokens       int64          `json:"max_tokens,omitempty"`
+	EstInputTokens  int            `json:"est_input_tokens,omitempty"`
+	RequestBytes    int64          `json:"request_bytes,omitempty"`
+	Status          int            `json:"status,omitempty"`
+	RespContentType string         `json:"resp_content_type,omitempty"`
+	RespBytes       int64          `json:"resp_bytes,omitempty"`
+	Events          int            `json:"events,omitempty"`
+	ParseErrs       int            `json:"parse_errs,omitempty"`
+	Truncated       bool           `json:"truncated,omitempty"`
+	DurationMS      int64          `json:"duration_ms,omitempty"`
+	Content         *ContentRecord `json:"-"`
 }
 
 // ContentRecord 是调用方填入的原始内容字节；落盘时由录制器截断（DefaultContentLimit）、
@@ -78,8 +121,78 @@ type ContentRecord struct {
 	ResponseBody []byte
 }
 
-// Record 落一行（红阶段桩：不实现）。
-func (r *Recorder) Record(rec RequestRecord) {}
+// contentLine 是 content 的落盘形状（与 RequestRecord.Content 分离：输入是原始
+// 字节，输出是编码后的字符串，见 encodeBody）。
+type contentLine struct {
+	RequestBody      string `json:"request_body,omitempty"`
+	RequestEncoding  string `json:"request_encoding,omitempty"`
+	ResponseBody     string `json:"response_body,omitempty"`
+	ResponseEncoding string `json:"response_encoding,omitempty"`
+	Truncated        bool   `json:"truncated,omitempty"`
+}
+
+// line 是整行的落盘形状：内嵌 RequestRecord 的字段 + 编码后的 content
+// （shadow 掉输入形态的 *ContentRecord 字段）。
+type line struct {
+	RequestRecord
+	Content *contentLine `json:"content,omitempty"`
+}
+
+// Record 落一行。时间戳由录制器按 Config.Now 盖（UTC RFC3339Nano，调用方无需填）；
+// content: off 无条件剥离 Content；content: on 先截断后脱敏。任何失败丢弃并计数
+// （Dropped），绝不向调用方返回错误——契约 3。编码走 r.enc（SetEscapeHTML(false)）：
+// json.Marshal 的包函数会强制 HTML 转义，与口径 4 冲突，故序列化必须在锁内经
+// Encoder 直写文件。
+func (r *Recorder) Record(rec RequestRecord) {
+	if r == nil || r.cfg.Dir == "" {
+		return
+	}
+	now := r.cfg.Now()
+	rec.Time = now.UTC().Format(time.RFC3339Nano)
+	var cl *contentLine
+	if r.cfg.Content && rec.Content != nil {
+		limit := r.cfg.ContentLimit
+		if limit <= 0 {
+			limit = DefaultContentLimit
+		}
+		cl = &contentLine{}
+		cl.RequestBody, cl.RequestEncoding = encodeBody(rec.Content.RequestBody, limit)
+		cl.ResponseBody, cl.ResponseEncoding = encodeBody(rec.Content.ResponseBody, limit)
+		// 截断按单个 body 判定；任一超限即整行标记（口径 2）
+		cl.Truncated = int64(len(rec.Content.RequestBody)) > limit ||
+			int64(len(rec.Content.ResponseBody)) > limit
+	}
+	rec.Content = nil // 输入形态不落盘
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	day := now.UTC().Format(dayFormat)
+	if r.file == nil || day != r.day {
+		if err := r.openDayLocked(day); err != nil {
+			r.dropped.Add(1) // 重开失败：本行丢弃，下次 Record 再试（自愈）
+			return
+		}
+	}
+	if err := r.enc.Encode(line{RequestRecord: rec, Content: cl}); err != nil {
+		r.dropped.Add(1)
+		_ = r.file.Close()
+		r.file, r.enc = nil, nil // 下次 Record 自愈重开（TestRecord_DropCountOnWriteFailure）
+	}
+}
+
+// encodeBody 截断（limit）→ 脱敏（Redact）→ 编码。截断在脱敏之前：
+// 内存上界先定死；代价是边界上的密钥可能残半——头白名单已挡住密钥主入口，
+// 该统计风险可接受。base64 路径不做正则脱敏：密钥特征是明文形态，二进制体里
+// 出现明文密钥的预期为零（口径 3 的「宁多勿漏」以 utf8 主体为准）。
+func encodeBody(b []byte, limit int64) (s, enc string) {
+	if int64(len(b)) > limit {
+		b = b[:limit]
+	}
+	if utf8.Valid(b) {
+		return string(Redact(b)), "utf8"
+	}
+	return base64.StdEncoding.EncodeToString(b), "base64"
+}
 
 // Dropped 返回因写失败而丢弃的行数。
 func (r *Recorder) Dropped() int64 { return r.dropped.Load() }
