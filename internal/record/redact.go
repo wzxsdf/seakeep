@@ -14,8 +14,9 @@ var redactRules = []redactRule{
 	// Anthropic API key：sk-ant- 前缀 + ≥20 长随机段（官方密钥远长于此，普通文本
 	// 撞不上这个前缀+长度组合）
 	{regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{20,}`), "anthropic-key"},
-	// Bearer 凭证：RFC 7235 方案名大小写不敏感；token 取 URL 安全 base64/tchar 集合
-	{regexp.MustCompile(`(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]+`), "bearer-token"},
+	// Bearer 凭证：RFC 7235 方案名大小写不敏感；token 取 RFC 7230 tchar 全集
+	//（审查 nit-1：缺 $%!#&'*^| 会让含这些字符的 token 前半替换、尾部残留）
+	{regexp.MustCompile(`(?i)\bBearer[ \t]+[A-Za-z0-9._~+/$%!#&'*^|=-]+`), "bearer-token"},
 	// 跨行私钥块：PEM 头尾对（RSA/EC/PKCS#8 都匹配 [A-Z ]*PRIVATE KEY），内容段非贪婪
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), "private-key"},
 	// JWT：三段 base64url 且首段以 eyJ 开头（`{"` 的 base64）；两段残缺不算（误伤反例）

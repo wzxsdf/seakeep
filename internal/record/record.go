@@ -88,7 +88,9 @@ func (r *Recorder) openDayLocked(day string) error {
 type RequestRecord struct {
 	Time string `json:"time"` // UTC RFC3339Nano；录制器盖戳，调用方无需填
 	// Content 是输入形态（原始字节），不直接落盘——线上形状由 line.Content
-	//（编码/脱敏后的 contentLine）提供，故这里打 json:"-"。
+	//（编码/脱敏后的 contentLine）提供。防泄三层：Record 显式置 nil（content: off）、
+	// 这里的 json:"-"、line 的 shadow 字段——**本 tag 是结构上的主防线**（审查 nit-2）：
+	// 即便前两层被改坏，输入字节也进不了 JSON，改标签/字段名时勿删。
 	Method          string         `json:"method,omitempty"`
 	Path            string         `json:"path,omitempty"`
 	Query           string         `json:"query,omitempty"`
@@ -180,16 +182,18 @@ func (r *Recorder) Record(rec RequestRecord) {
 	}
 }
 
-// encodeBody 截断（limit）→ 脱敏（Redact）→ 编码。截断在脱敏之前：
-// 内存上界先定死；代价是边界上的密钥可能残半——头白名单已挡住密钥主入口，
-// 该统计风险可接受。base64 路径不做正则脱敏：密钥特征是明文形态，二进制体里
-// 出现明文密钥的预期为零（口径 3 的「宁多勿漏」以 utf8 主体为准）。
+// encodeBody 脱敏（全量 Redact）→ 截断（limit）→ 编码。顺序不可换（审查 major-1，
+// 不可协商项 6）：截断在先会让跨界密钥以残段落盘（残段不足规则长度下限，正则
+// 不命中），且 base64 路径会整体跳过脱敏；先脱敏后，截断只会切坏 [REDACTED:…]
+// 占位符，无害。「内存上界」不构成先截断的理由——完整 body 本就驻留在调用方给的
+// ContentRecord 里（TestRecord_RedactBeforeTruncate 钉住顺序）。
 func encodeBody(b []byte, limit int64) (s, enc string) {
+	b = Redact(b)
 	if int64(len(b)) > limit {
 		b = b[:limit]
 	}
 	if utf8.Valid(b) {
-		return string(Redact(b)), "utf8"
+		return string(b), "utf8"
 	}
 	return base64.StdEncoding.EncodeToString(b), "base64"
 }

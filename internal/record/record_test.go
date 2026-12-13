@@ -153,6 +153,73 @@ func TestRecord_ContentOn_Replayable(t *testing.T) {
 	}
 }
 
+// TestRecord_RedactBeforeTruncate 是审查 major-1 的回归：必须先对全量 body 脱敏、
+// 后截断——密钥跨截断边界不得以残段落盘（残段不足规则长度下限 → 正则不命中），
+// 非 UTF-8 body 内嵌的明文密钥同样必须脱敏（base64 路径不豁免）。
+// 密钥不落地（不可协商项 6）在 content: on 时是硬约束，优先于任何内存考量
+// （完整 body 本就驻留在调用方给的 ContentRecord 里，截断顺序与内存无关）。
+func TestRecord_RedactBeforeTruncate(t *testing.T) {
+	const key = "sk-ant-api03-ABCDEFGHIJKLMNOPQRST" // 31 字节，合法形态
+	dir := t.TempDir()
+	rec, err := New(Config{Dir: dir, Content: true, ContentLimit: 100})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// P1：密钥跨截断边界——90 filler + 31 key = 121 > 100
+	rec.Record(RequestRecord{
+		Status: 200,
+		Content: &ContentRecord{
+			RequestBody: []byte(strings.Repeat("a", 90) + key),
+		},
+	})
+	// P2：非 UTF-8 body 内嵌明文密钥
+	rec.Record(RequestRecord{
+		Status: 200,
+		Content: &ContentRecord{
+			RequestBody: append(append([]byte{0xFF, 0xFE}, []byte("token="+key+"tail")...), 0x00),
+		},
+	})
+	if err := rec.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	raw := singleFile(t, dir)
+	if strings.Contains(raw, "sk-ant") {
+		t.Fatalf("密钥（或残段）落在文件里（major-1：必须先全量脱敏后截断）：\n%s", raw)
+	}
+
+	// P1 行：utf8，占位符应可见（截断至多切坏占位符尾部，无害）
+	if !strings.Contains(raw, "[REDACTED") {
+		t.Fatalf("P1 行缺脱敏占位符：\n%s", raw)
+	}
+	// P2 行：base64 解码后必须无密钥、含占位符
+	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("应有 2 行, got %d", len(lines))
+	}
+	var p2 struct {
+		Content struct {
+			RequestBody     string `json:"request_body"`
+			RequestEncoding string `json:"request_encoding"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &p2); err != nil {
+		t.Fatalf("读回 P2 行: %v", err)
+	}
+	if p2.Content.RequestEncoding != "base64" {
+		t.Fatalf("P2 应走 base64 路径, got %q", p2.Content.RequestEncoding)
+	}
+	dec, err := base64.StdEncoding.DecodeString(p2.Content.RequestBody)
+	if err != nil {
+		t.Fatalf("P2 base64 解码: %v", err)
+	}
+	if bytes.Contains(dec, []byte("sk-ant")) {
+		t.Fatalf("P2：base64 解码后仍有密钥（major-1：base64 路径不豁免）: %q", dec)
+	}
+	if !bytes.Contains(dec, []byte("[REDACTED:anthropic-key]")) {
+		t.Fatalf("P2 解码后缺完整占位符: %q", dec)
+	}
+}
+
 // TestRedact_TableDriven 是验收 3 + 口径 3：五类密钥特征原值不出现于输出、
 // 占位可读；普通文本（task/goal、两段 eyJ、小写 akia）不误伤。
 func TestRedact_TableDriven(t *testing.T) {
@@ -160,18 +227,21 @@ func TestRedact_TableDriven(t *testing.T) {
 		name   string
 		kind   string
 		secret string
+		exact  bool // true = 要求整体精确替换为占位符（防「前半替换、尾部残留」的假通过）
 	}{
-		{"anthropic-key", "anthropic-key", "sk-ant-api03-1234567890abcdefghijklmn"},
-		{"bearer-token", "bearer-token", "Bearer xY3token_.-abc/def=="},
-		{"rsa-private-key", "private-key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEoWWWWfake\nabc123\n-----END RSA PRIVATE KEY-----"},
-		{"ec-private-key", "private-key", "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEfake\n-----END EC PRIVATE KEY-----"},
-		{"jwt", "jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"},
-		{"aws-akia", "aws-access-key", "AKIAIOSFODNN7EXAMPLE"},
-		{"aws-asia-temp", "aws-access-key", "ASIAXYZABCDEFG123456"},
+		{"anthropic-key", "anthropic-key", "sk-ant-api03-1234567890abcdefghijklmn", false},
+		{"bearer-token", "bearer-token", "Bearer xY3token_.-abc/def==", true},
+		{"bearer-token-tchar", "bearer-token", "Bearer abc$def%ghi!j#k&l*m^n|p~q", true}, // RFC 7235 tchar 全集（审查 nit-1）
+		{"rsa-private-key", "private-key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEoWWWWfake\nabc123\n-----END RSA PRIVATE KEY-----", true},
+		{"ec-private-key", "private-key", "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEfake\n-----END EC PRIVATE KEY-----", true},
+		{"jwt", "jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV", true},
+		{"aws-akia", "aws-access-key", "AKIAIOSFODNN7EXAMPLE", true},
+		{"aws-asia-temp", "aws-access-key", "ASIAXYZABCDEFG123456", true},
 	}
 	t.Run("命中替换", func(t *testing.T) {
 		for _, tc := range cases {
-			in := []byte("prefix|" + tc.secret + "|suffix")
+			// 分隔符 < > 不在 tchar 集合内：token 模式不得吞掉前后文（| 曾中招）
+			in := []byte("<" + tc.secret + ">")
 			out := string(Redact(in))
 			if strings.Contains(out, tc.secret) {
 				t.Errorf("%s: 密钥原值残留: %s", tc.name, out)
@@ -179,8 +249,11 @@ func TestRedact_TableDriven(t *testing.T) {
 			if !strings.Contains(out, "[REDACTED:"+tc.kind+"]") {
 				t.Errorf("%s: 缺占位 [REDACTED:%s]: %s", tc.name, tc.kind, out)
 			}
-			if !strings.HasPrefix(out, "prefix|") || !strings.HasSuffix(out, "|suffix") {
+			if !strings.HasPrefix(out, "<") || !strings.HasSuffix(out, ">") {
 				t.Errorf("%s: 前后文被破坏: %s", tc.name, out)
+			}
+			if tc.exact && out != "<[REDACTED:"+tc.kind+"]>" {
+				t.Errorf("%s: 未整体替换（可能前半替换、尾部残留）: %q", tc.name, out)
 			}
 		}
 	})
