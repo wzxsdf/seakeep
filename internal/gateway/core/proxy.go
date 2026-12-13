@@ -90,13 +90,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// 非流式：限长缓冲后转发。缓冲阶段头未发出，失败仍可给网关形状的错误。
 	if err := p.copyBuffered(w, resp); err != nil {
-		if errors.Is(err, errNonStreamTooLarge) {
+		switch {
+		case errors.Is(err, errNonStreamTooLarge):
 			writeGatewayError(w, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("上游响应超过 %d 字节缓冲上限", p.nonStreamLimit()), false)
-			return
+		case errors.Is(err, errClientWriteFailed):
+			// 头已发出：与泵同语义，静默收尾——绝不再往已坏的响应上追加错误体（审查 minor-2）
+		default:
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游响应读取失败：%v", err), true)
 		}
-		writeGatewayError(w, http.StatusBadGateway, "api_error",
-			fmt.Sprintf("上游响应读取失败：%v", err), true)
 	}
 }
 
@@ -114,6 +117,10 @@ func (p *Proxy) nonStreamLimit() int64 {
 	return p.NonStreamLimit
 }
 
+// errClientWriteFailed 标记「响应头已发出后的写客户端失败」：ServeHTTP 据此
+// 静默收尾（与 pumpStream 同语义），不再写网关错误体（审查 minor-2）。
+var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
+
 // copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
 func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) error {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, p.nonStreamLimit()+1))
@@ -126,7 +133,7 @@ func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) error {
 	copyResponseHeader(w, resp, 1, false) // 非流式有定长，Content-Length 原样保留
 	w.WriteHeader(resp.StatusCode)
 	if _, err := w.Write(body); err != nil {
-		return fmt.Errorf("gateway: 写客户端失败: %w", err)
+		return fmt.Errorf("%w: %v", errClientWriteFailed, err)
 	}
 	return nil
 }
@@ -210,16 +217,8 @@ func connectionTokens(v string) map[string]bool {
 	return tokens
 }
 
-// copyResponse 把上游响应原样回写：状态码与头逐字透传（仅去逐跳头），体逐字节。
-// T1.5 起仅非流式缓冲路径经由它；SSE 走 pumpStream（响应侧头由 copyResponseHeader
-// 处理并剥 Content-Length）。
-func copyResponse(w http.ResponseWriter, resp *http.Response, attempts int) {
-	copyResponseHeader(w, resp, attempts, false)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(flushWriter{w}, resp.Body)
-}
-
 // copyResponseHeader 复制上游响应头（去逐跳头与 Connection 列名）并追加诊断头。
+// 不写状态码——时机由调用方定（copyBuffered 缓冲路径 / pumpStream 流式路径）。
 // dropCL 用于流式路径：SSE 无定长，剥掉 Content-Length（§6.1）。
 func copyResponseHeader(w http.ResponseWriter, resp *http.Response, attempts int, dropCL bool) {
 	h := w.Header()
@@ -237,16 +236,4 @@ func copyResponseHeader(w http.ResponseWriter, resp *http.Response, attempts int
 		}
 	}
 	h.Set("X-Seakeep-Attempts", strconv.Itoa(attempts))
-}
-
-// flushWriter 每次写后刷新——T1.4 的非流式路径就开始保持「有字节就给出」的语义，
-// 为 T1.5 的逐事件转发打底（C2 的雏形）。
-type flushWriter struct{ w http.ResponseWriter }
-
-func (f flushWriter) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if fl, ok := f.w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	return n, err
 }
