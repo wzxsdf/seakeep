@@ -15,9 +15,9 @@
 
 ## 现在该做什么（照着做即可）
 
-1. 开一个**新的**审查者会话，把下方「审查与对抗」模板粘给它（任务号已是 T1.7，PR 号开出后回填）——**合并前审查**；对抗者紧随其后；
-2. 你读测试与 diff，批准后在 GitHub 上合并该 PR；
-3. 合并后，拍板补一个 **serve 接线**小任务（既有挂账兑现：`seakeep serve` 把 Proxy + 录制器装配起来、绑 127.0.0.1——**T1.8 的硬前置**；任务包由实现会话按手册 §4 步骤 1 代笔，先给 ≤ 15 行计划等你确认）；
+1. 开一个**新的**审查者会话，把下方「审查与对抗」模板粘给它（任务号已是 T1.7，PR #14）——**合并前审查**；对抗者紧随其后；
+2. 你读测试与 diff，批准后在 GitHub 上合并 PR #14；
+3. 合并后，拍板补一个 **serve 接线**小任务（既有挂账兑现：`seakeep serve` 把 Proxy + 录制器装配起来、绑 127.0.0.1——**T1.8 的硬前置**；任务包由实现会话按手册 §4 步骤 1 代笔，先给 ≤ 15 行计划等你确认；启动指令已备好，任务号暂填 T1.7b 以你拍板为准）；
 4. serve 接线合并后，做 **T1.8 接入真实 Claude Code 并取证**（02 原文：你本人 + AI 协助，不再走普通启动指令）。
 
 ### 启动指令（当前任务：serve 接线，任务号暂填 T1.7b 以你拍板为准；T1.7 合并后再粘贴）
@@ -38,11 +38,11 @@ ANTHROPIC_BASE_URL 指向它即可透传。在分支 t/T1.7b-serve-wiring 上工
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做，任务号跟随当前任务：T1.7 → PR 号开出后回填）
+### 审查与对抗（合并前做，任务号跟随当前任务：T1.7 → PR #14）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T1.7.md，审查 PR <待回填>。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T1.7.md，审查 PR #14。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -75,7 +75,7 @@ ANTHROPIC_BASE_URL 指向它即可透传。在分支 t/T1.7b-serve-wiring 上工
 | T1.4 代理核心·请求侧 | ✅ done | PR #10 已合并（2026-12-12，squash → 1092cc9）：一轮审查 Request changes 后处置完毕（major-1 修复 + minor-1 开 issue），覆盖率 89.4%→89.9% |
 | T1.5 代理核心·流式泵 | ✅ done | PR #12 已合并（2026-12-13 → `47966c7`）：一轮 Request changes 审查处置完毕（critical-1 CI 红灯 + major-1 写截止语义重排 + minor-1/2/3），终态覆盖率 core 90.5%/sse 97.2%、实现 239 行；**并入挂账随合并自动关闭**（issue #2 sse 帧配额选 A、issue #11 响应头超时 120s、minor-2 调用点断言） |
 | T1.6 契约测试集 | ✅ done | PR #13 已合并（2026-12-13 → `e993727`）：13 条 `TestContract_*`（C1–C10/C12–C14）黑盒固化 + mock↔泵端到端；**变异抽样 3/3 全被抓**；一轮审查 **Approve**——2 minor 已处置（C10 补 400 子用例、413/400/502 三形态齐测；变异「不受累」说法按全包红名单更正：M1→HeaderMatrix、M2→+Parity、M3→+UpstreamErrorPassthrough/TestCopyResponseHeader），nit-1 记挂账、nit-2 已改。注：看板的 Approve 落账提交（`d7ec0bf`）因合并时序滞留远端分支未进 main，内容已由本行收编 |
-| T1.7 录制器 | 🔄 in-review | （2026-12-13）`internal/record`：JSONL 一行一请求（元数据 + 可选内容）、UTC 按日滚动 `record-YYYYMMDD.jsonl`、五类密钥脱敏（sk-ant-/Bearer/私钥块/JWT/AWS key → `[REDACTED:<kind>]`）、写失败计数自愈、头白名单（C12 全集）；红→绿（`422e592`→`2a87caa`）、覆盖率 **96.7%**、实现 ~190 行；验收 1–5 全绿，make check 全绿；**零核心 diff**（订阅接线归 serve 任务） |
+| T1.7 录制器 | 🔄 in-review | PR #14（2026-12-13）`internal/record`：JSONL 一行一请求（元数据 + 可选内容）、UTC 按日滚动 `record-YYYYMMDD.jsonl`、五类密钥脱敏（sk-ant-/Bearer/私钥块/JWT/AWS key → `[REDACTED:<kind>]`）、写失败计数自愈、头白名单（C12 全集）；红→绿（`422e592`→`2a87caa`）、覆盖率 **96.7%**、实现 ~190 行；验收 1–5 全绿，make check 全绿；**零核心 diff**（订阅接线归 serve 任务） |
 
 ## 挂账与待决
 
