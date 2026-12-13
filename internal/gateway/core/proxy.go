@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/wzxsdf/seakeep/internal/sse"
 )
 
 // Proxy 是单上游的代理核心（T1.4 只有单次 attempt；attempt 循环与重试在 T3.x）。
@@ -17,6 +20,12 @@ type Proxy struct {
 	Upstream *url.URL
 	Client   *http.Client
 	Limit    int64
+
+	// T1.5 起的可观测与可调参数（nil/零值安全）。
+	OnStreamEvent  func(sse.Event)  // 每个解析出的完整 SSE 事件回调（遥测 tap 接驳点）
+	OnPumpDone     func(PumpResult) // 流式泵收尾回调（截断/错误信息在此）
+	WriteTimeout   time.Duration    // 泵向客户端单次写的超时；<=0 取 DefaultWriteTimeout
+	NonStreamLimit int64            // 非流式响应缓冲上限；<=0 取 DefaultNonStreamLimit
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -68,7 +77,65 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }() // 所有路径都要归还连接（手册 §7 资源项）
-	copyResponse(w, resp, 1)
+
+	if isEventStream(resp.Header.Get("Content-Type")) {
+		// SSE：头透传（剥 Content-Length——流式无定长，§6.1 兑现 T1.4 挂账）后进泵。
+		copyResponseHeader(w, resp, 1, true)
+		w.WriteHeader(resp.StatusCode)
+		res := pumpStream(r.Context(), w, resp, p.writeTimeout(), p.OnStreamEvent)
+		if p.OnPumpDone != nil {
+			p.OnPumpDone(res)
+		}
+		return
+	}
+	// 非流式：限长缓冲后转发。缓冲阶段头未发出，失败仍可给网关形状的错误。
+	if err := p.copyBuffered(w, resp); err != nil {
+		switch {
+		case errors.Is(err, errNonStreamTooLarge):
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游响应超过 %d 字节缓冲上限", p.nonStreamLimit()), false)
+		case errors.Is(err, errClientWriteFailed):
+			// 头已发出：与泵同语义，静默收尾——绝不再往已坏的响应上追加错误体（审查 minor-2）
+		default:
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游响应读取失败：%v", err), true)
+		}
+	}
+}
+
+func (p *Proxy) writeTimeout() time.Duration {
+	if p.WriteTimeout <= 0 {
+		return DefaultWriteTimeout
+	}
+	return p.WriteTimeout
+}
+
+func (p *Proxy) nonStreamLimit() int64 {
+	if p.NonStreamLimit <= 0 {
+		return DefaultNonStreamLimit
+	}
+	return p.NonStreamLimit
+}
+
+// errClientWriteFailed 标记「响应头已发出后的写客户端失败」：ServeHTTP 据此
+// 静默收尾（与 pumpStream 同语义），不再写网关错误体（审查 minor-2）。
+var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
+
+// copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
+func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, p.nonStreamLimit()+1))
+	if err != nil {
+		return fmt.Errorf("gateway: 读取上游响应: %w", err)
+	}
+	if int64(len(body)) > p.nonStreamLimit() {
+		return errNonStreamTooLarge
+	}
+	copyResponseHeader(w, resp, 1, false) // 非流式有定长，Content-Length 原样保留
+	w.WriteHeader(resp.StatusCode)
+	if _, err := w.Write(body); err != nil {
+		return fmt.Errorf("%w: %v", errClientWriteFailed, err)
+	}
+	return nil
 }
 
 // attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，
@@ -150,10 +217,10 @@ func connectionTokens(v string) map[string]bool {
 	return tokens
 }
 
-// copyResponse 把上游响应原样回写：状态码与头逐字透传（仅去逐跳头），体逐字节。
-// Content-Length 此阶段原样保留；SSE 路径的去除在 T1.5 泵里处理（§6.1 的
-// 「响应侧去掉逐跳头与 Content-Length」针对流式）。
-func copyResponse(w http.ResponseWriter, resp *http.Response, attempts int) {
+// copyResponseHeader 复制上游响应头（去逐跳头与 Connection 列名）并追加诊断头。
+// 不写状态码——时机由调用方定（copyBuffered 缓冲路径 / pumpStream 流式路径）。
+// dropCL 用于流式路径：SSE 无定长，剥掉 Content-Length（§6.1）。
+func copyResponseHeader(w http.ResponseWriter, resp *http.Response, attempts int, dropCL bool) {
 	h := w.Header()
 	tokens := connectionTokens(resp.Header.Get("Connection"))
 	for k, vv := range resp.Header {
@@ -161,23 +228,12 @@ func copyResponse(w http.ResponseWriter, resp *http.Response, attempts int) {
 		if hopByHopHeaders[ck] || tokens[ck] {
 			continue
 		}
+		if dropCL && ck == "Content-Length" {
+			continue
+		}
 		for _, v := range vv {
 			h.Add(k, v)
 		}
 	}
-	h.Set("X-Seakeep-Attempts", strconv.Itoa(attempts)) // 设计 §6.1：诊断头
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(flushWriter{w}, resp.Body)
-}
-
-// flushWriter 每次写后刷新——T1.4 的非流式路径就开始保持「有字节就给出」的语义，
-// 为 T1.5 的逐事件转发打底（C2 的雏形）。
-type flushWriter struct{ w http.ResponseWriter }
-
-func (f flushWriter) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if fl, ok := f.w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	return n, err
+	h.Set("X-Seakeep-Attempts", strconv.Itoa(attempts))
 }

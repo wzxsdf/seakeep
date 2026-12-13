@@ -266,11 +266,11 @@ func TestProxy_UpstreamErrorPassthrough(t *testing.T) {
 	}
 }
 
-// TestCopyResponse_StripsHopByHopAndAddsAttempts 白盒钉住响应侧处理：
-// 逐跳头去除、其余头原样、体逐字节、诊断头。Go 的客户端 Transport 也可能剥逐跳头，
-// 集成测区分不了归属，所以这里用合成 Response 直接断言本包行为。
-func TestCopyResponse_StripsHopByHopAndAddsAttempts(t *testing.T) {
-	upBody := []byte("上游错误体原文")
+// TestCopyResponseHeader 白盒钉住响应头处理（审查 minor-1 改指存活函数：
+// 旧的 copyResponse 已删除，生产路径是 copyResponseHeader + copyBuffered/pumpStream）：
+// 逐跳头去除、其余头原样、诊断头、dropCL 仅流式（minor-3 的单元回归面）。
+// 响应体路径由 TestProxy_UpstreamErrorPassthrough（缓冲）与泵的各集成测试覆盖。
+func TestCopyResponseHeader(t *testing.T) {
 	up := &http.Response{
 		StatusCode: http.StatusTooManyRequests,
 		Header: http.Header{
@@ -279,34 +279,41 @@ func TestCopyResponse_StripsHopByHopAndAddsAttempts(t *testing.T) {
 			"X-Should-Retry": []string{"true"},
 			"Connection":     []string{"X-Resp-Hop"},
 			"X-Resp-Hop":     []string{"drop-me"},
+			"Content-Length": []string{"99"},
 		},
-		Body:          io.NopCloser(bytes.NewReader(upBody)),
-		ContentLength: int64(len(upBody)),
 	}
-	rec := httptest.NewRecorder()
-	copyResponse(rec, up, 1)
 
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429", rec.Code)
-	}
-	for key, want := range map[string]string{
-		"Content-Type":       "application/json",
-		"Retry-After":        "17",
-		"X-Should-Retry":     "true",
-		"X-Seakeep-Attempts": "1",
-	} {
-		if got := rec.Header().Get(key); got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
+	t.Run("缓冲路径保留 Content-Length", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		copyResponseHeader(rec, up, 1, false)
+		for key, want := range map[string]string{
+			"Content-Type":       "application/json",
+			"Retry-After":        "17",
+			"X-Should-Retry":     "true",
+			"Content-Length":     "99",
+			"X-Seakeep-Attempts": "1",
+		} {
+			if got := rec.Header().Get(key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
 		}
-	}
-	for _, k := range []string{"Connection", "X-Resp-Hop"} {
-		if rec.Header().Get(k) != "" {
-			t.Errorf("响应逐跳头 %s 未去除", k)
+		for _, k := range []string{"Connection", "X-Resp-Hop"} {
+			if rec.Header().Get(k) != "" {
+				t.Errorf("响应逐跳头 %s 未去除", k)
+			}
 		}
-	}
-	if !bytes.Equal(rec.Body.Bytes(), upBody) {
-		t.Fatalf("响应体被改写: %q", rec.Body.String())
-	}
+	})
+
+	t.Run("流式路径剥 Content-Length", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		copyResponseHeader(rec, up, 1, true)
+		if got := rec.Header().Get("Content-Length"); got != "" {
+			t.Errorf("dropCL=true 时 Content-Length = %q, want 空（§6.1）", got)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "17" {
+			t.Errorf("dropCL 误伤了其他头: Retry-After = %q", got)
+		}
+	})
 }
 
 func TestProxy_RedirectNotFollowed(t *testing.T) {
@@ -576,5 +583,43 @@ func TestProxy_EscapedPathPreserved(t *testing.T) {
 				t.Fatalf("上游收到查询串 %q, want %q", got.rawQuery, tc.wantQuery)
 			}
 		})
+	}
+}
+
+// TestBuildUpstreamRequest_StripsHopByHop 是 T1.4 审查 minor-2 的调用点断言：
+// TestStripHopByHop 只白盒钉住函数本身，变异删掉 buildUpstreamRequest 里的调用
+// 无人察觉（审查变异 M1 存活）。快照可能来自回放/chaos（含逐跳头），构造点必须二次防御。
+func TestBuildUpstreamRequest_StripsHopByHop(t *testing.T) {
+	up := mustURL(t, "http://127.0.0.1:9001")
+	snap := &Request{
+		Method: http.MethodPost,
+		Path:   "/v1/messages",
+		Header: http.Header{
+			"Connection":          []string{"X-Hop, Keep-Alive"},
+			"X-Hop":               []string{"listed"},
+			"Keep-Alive":          []string{"timeout=5"},
+			"Te":                  []string{"trailers"},
+			"Trailer":             []string{"X-Sum"},
+			"Transfer-Encoding":   []string{"chunked"},
+			"Upgrade":             []string{"h2c"},
+			"Proxy-Authorization": []string{"Basic ZmFrZQ=="},
+			"Anthropic-Version":   []string{"2023-06-01"}, // 端到端头，必须保留
+		},
+		Body: []byte("{}"),
+	}
+	out, err := buildUpstreamRequest(context.Background(), &Proxy{Upstream: up}, snap)
+	if err != nil {
+		t.Fatalf("buildUpstreamRequest: %v", err)
+	}
+	for _, k := range []string{
+		"Connection", "X-Hop", "Keep-Alive", "Te", "Trailer",
+		"Transfer-Encoding", "Upgrade", "Proxy-Authorization",
+	} {
+		if out.Header.Get(k) != "" {
+			t.Errorf("逐跳头 %s 未在构造点去除（minor-2）", k)
+		}
+	}
+	if out.Header.Get("Anthropic-Version") != "2023-06-01" {
+		t.Fatal("误删了端到端头")
 	}
 }
