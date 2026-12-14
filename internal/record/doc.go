@@ -31,9 +31,12 @@
 //	| 字段 | 来源 |
 //	| time | 录制器盖戳（Config.Now，UTC RFC3339Nano） |
 //	| method/path/query | 请求行 |
-//	| session_id … request_class | 头白名单（C12 全集 + prompt_id）：x-claude-code-session-id /
+//	| session_id … request_class | 头白名单（实际 7 头）：x-claude-code-session-id /
 //	|                            | -agent-id / -parent-agent-id / -prompt-id / -request-class、
-//	|                            | x-client-request-id、traceparent（T1.8 待复核 1 的实证数据） |
+//	|                            | x-client-request-id、traceparent（T1.8 待复核 1 的实证数据）。
+//	|                            | C12 其余提示头（-agent-type/-compaction/-context-compacted/
+//	|                            | -prev-tool-durations）v0.1 未收录，字段落格归 T2.x
+//	|                            | （原「C12 全集」表述自 T1.7 起与实际不符，审查 minor-3 更正） |
 //	| model … request_bytes | 请求体解析摘要（anthropic.RequestMeta）与原始字节数 |
 //	| status … duration_ms | 响应侧结果（含流式的 events/parse_errs/truncated） |
 //	| content | 仅 content: on 且调用方填入；utf8 | base64 两种编码；超限截断标记 |

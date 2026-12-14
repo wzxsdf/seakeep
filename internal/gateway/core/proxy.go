@@ -55,7 +55,7 @@ type RequestInfo struct {
 	ParseErrs         int
 	Truncated         bool
 	DurationMS        int64
-	Err               error // 上游不可达/读上游失败/写客户端失败/请求体超限；正常收尾为 nil
+	Err               error // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -215,7 +215,9 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	}
 	if err != nil {
 		if hs != nil && !errors.Is(err, errClientWriteFailed) {
-			// 写客户端失败已在响应头发出后发生，客户端视角是断流——照实记
+			// 非流式写客户端失败不进 Err（审查 minor-2）：头已发出，客户端视角是断流，
+			// 静默收尾与响应行为一致；「写客户端失败」的 Err 语义由流式路径的
+			// res.Err 承担——两侧语义不对称是有意的，注释即契约。
 			hs.err = err
 		}
 		switch {

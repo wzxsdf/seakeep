@@ -320,7 +320,9 @@ func TestServe_RunServeShutdownOnContextCancel(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("runServe（预取消 ctx）应干净返回: %v", err)
 	}
-	// closer 已在 defer 执行：录制目录留下当日空文件即证明资源回收链路走通
+	// 录制文件创建于 record.New（装配成功即存在）；本断言证明装配链路走通 +
+	// runServe 干净返回（关闭分支未卡死）。closer.Close 由 defer 保证执行，
+	// 其错误刻意不上抛（审查 nit-1：此处并不直接证明 Close 已成功）。
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("录制文件未创建（closer 未执行或装配失败）: err=%v entries=%d", err, len(entries))
