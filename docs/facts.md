@@ -7,6 +7,9 @@
 ## 事实
 
 | 日期 | 事实 | 来源 |
+| 2026-12-14 | 真实 Claude Code（GLM/BigModel 上游）经网关时**发送** `x-claude-code-session-id`（UUID 格式）、**不发送** `x-client-request-id` 与 `x-claude-code-prompt-id`（OTel 未开启，无 `traceparent`）；请求路径 `/v1/messages?beta=true`，流式响应 `text/event-stream; charset=utf-8` 原样透传 | T1.8 录制取证（testdata/golden 同源录制，7 请求） |
+| 2026-12-14 | 智谱 BigModel 的 Anthropic 兼容端点在 403 时返回**非标准信封** `{"error":{"type":"forbidden","message":"…"}}`（无 Anthropic 的 `{"type":"error","error":{…}}` 外层）——C7「错误体原样透传」正是为这类上游差异设计，网关不包壳 | T1.8 录制取证（golden `bigmodel-403-forbidden-20261214.json`） |
+
 | - | - | --- |
 | 2026-12-08 | 网关兼容性契约 C1–C14 全部条目（[01 §3](01-设计构想.md#3-规范性依据网关兼容性契约)） | code.claude.com《LLM gateway compatibility guide》 |
 | 2026-12-08 | Anthropic 协议事实（[01 §5](01-设计构想.md#5-核心抽象统一事件模型)：流事件序列、delta 类型、usage 结构、错误分类、SDK v2 行为） | anthropic-sdk-go v2 源码（commit 2026-12-07） |
@@ -21,7 +24,7 @@
 
 ## 待复核清单（来自 [01 §16](01-设计构想.md#16-事实基线与待复核清单)，动代码前先复核）
 
-1. 经自定义 base URL 时，Claude Code 是否发送 `x-client-request-id`；`x-claude-code-session-id` 与 OTel 的 `session.id`、提示头 `x-claude-code-prompt-id` 与 OTel 的 `prompt.id` 是否同值。→ M1 用录制器实证（T1.8）。
+1. ~~经自定义 base URL 时，Claude Code 是否发送 `x-client-request-id`；会话头与 OTel `session.id` 是否同值~~ **第一半已核实（2026-12-14，T1.8 录制取证）**：`x-client-request-id` 与 `x-claude-code-prompt-id` **不发送**，`x-claude-code-session-id` 发送（UUID）；**第二半（与 OTel `session.id`/`prompt.id` 同值比对）挂 T2.x**——需 OTel 侧数据，本任务环境未开启 OTel（无 `traceparent`）。取证方法：`seakeep serve --record-content` 录制真实会话，查录制行白名单头字段。
 2. ~~SDK v2 对 `ping` 事件的解码处理方式（联合类型里没有 ping）。~~ ✅ 已核实（2026-12-09，见上表；结论：通用流包装层显式丢弃，联合类型本就不含它）。
 3. 上游 TPM 的计数口径（哪些 token 计入）。→ T3.6，查官方限流文档。
 4. 各家 `cache_control` 断点数量上限、最小可缓存前缀、价格倍率。→ T2.5，查官方文档，做成可配置表而非硬编码。

@@ -17,3 +17,4 @@ cover.out
 .idea/
 .vscode/
 Thumbs.db
+.spec-workflow/
