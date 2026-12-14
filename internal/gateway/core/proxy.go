@@ -88,9 +88,79 @@ func (p *Proxy) limit() int64 {
 
 // ServeHTTP 实现 http.Handler：读请求 → 单次 attempt → 原样回写。
 // 网关自身产生的错误一律 Anthropic 形状 JSON（C10），x-should-retry 标注重试语义。
+// 装配了 OnRequestDone 时按请求作用域跟踪并在收尾恰好回调一次（T1.7b）。
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.OnRequestDone == nil {
+		p.dispatch(w, r, nil)
+		return
+	}
+	hs := &hookState{start: time.Now()}
+	p.dispatch(w, r, hs)
+	hs.fire(p)
+}
+
+// hookState 是请求作用域内的跟踪状态（OnRequestDone 的数据来源）。
+type hookState struct {
+	start     time.Time
+	method    string
+	path      string
+	rawQuery  string
+	header    http.Header
+	meta      anthropic.RequestMeta
+	metaErr   error
+	body      []byte
+	status    int
+	ct        string
+	respBytes int64
+	respBody  *bytes.Buffer // CaptureResponse 时的有界捕获缓冲
+	respFull  bool
+	events    int
+	parseErrs int
+	truncated bool
+	err       error
+}
+
+// fire 组装 RequestInfo 并回调。每请求恰一次（ServeHTTP 保证单调用点）。
+// DurationMS 用 time.Now 计——testutil 迁移挂账（T3.1），与泵写截止同源。
+func (hs *hookState) fire(p *Proxy) {
+	info := RequestInfo{
+		Method:          hs.method,
+		Path:            hs.path,
+		RawQuery:        hs.rawQuery,
+		Header:          hs.header,
+		Meta:            hs.meta,
+		MetaErr:         hs.metaErr,
+		RequestBody:     hs.body,
+		Status:          hs.status,
+		RespContentType: hs.ct,
+		RespBytes:       hs.respBytes,
+		Events:          hs.events,
+		ParseErrs:       hs.parseErrs,
+		Truncated:       hs.truncated,
+		Err:             hs.err,
+	}
+	if hs.respBody != nil {
+		info.ResponseBody = hs.respBody.Bytes()
+		info.RespBodyTruncated = hs.respFull
+	}
+	info.DurationMS = time.Since(hs.start).Milliseconds()
+	p.OnRequestDone(info)
+}
+
+// dispatch 是转发主体：hs == nil 时不做任何跟踪（零开销路径）。
+func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) {
+	if hs != nil {
+		hs.method, hs.path, hs.rawQuery = r.Method, r.URL.EscapedPath(), r.URL.RawQuery
+	}
 	req, err := ReadRequest(r, p.limit())
 	if err != nil {
+		if hs != nil {
+			if errors.Is(err, ErrBodyTooLarge) {
+				hs.err = ErrBodyTooLarge // 请求体不保留：防超限缓冲进录制副本
+			} else {
+				hs.err = err
+			}
+		}
 		if errors.Is(err, ErrBodyTooLarge) {
 			writeGatewayError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 				fmt.Sprintf("请求体超过 %d 字节上限", p.limit()), false)
@@ -99,27 +169,55 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, http.StatusBadRequest, "invalid_request_error", "读取请求体失败", false)
 		return
 	}
+	if hs != nil {
+		hs.header, hs.meta, hs.metaErr, hs.body = req.Header, req.Meta, req.MetaErr, req.Body
+	}
 	resp, err := p.attempt(r.Context(), req)
 	if err != nil {
 		// 上游不可达/被取消：此刻尚未向客户端写过任何字节，可以安全报错。
+		if hs != nil {
+			hs.err = err
+		}
 		writeGatewayError(w, http.StatusBadGateway, "api_error",
 			fmt.Sprintf("上游连接失败：%v", err), true)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }() // 所有路径都要归还连接（手册 §7 资源项）
+	if hs != nil {
+		hs.status = resp.StatusCode
+		hs.ct = resp.Header.Get("Content-Type")
+		if p.CaptureResponse {
+			hs.respBody = &bytes.Buffer{}
+			resp.Body = &captureReader{rc: resp.Body, buf: hs.respBody, limit: p.captureLimit(), full: &hs.respFull}
+		}
+	}
 
 	if isEventStream(resp.Header.Get("Content-Type")) {
 		// SSE：头透传（剥 Content-Length——流式无定长，§6.1 兑现 T1.4 挂账）后进泵。
 		copyResponseHeader(w, resp, 1, true)
 		w.WriteHeader(resp.StatusCode)
 		res := pumpStream(r.Context(), w, resp, p.writeTimeout(), p.OnStreamEvent)
+		if hs != nil {
+			hs.respBytes, hs.events, hs.parseErrs, hs.truncated = res.Bytes, res.Events, res.ParseErrs, res.Truncated
+			if res.Err != nil {
+				hs.err = res.Err
+			}
+		}
 		if p.OnPumpDone != nil {
 			p.OnPumpDone(res)
 		}
 		return
 	}
 	// 非流式：限长缓冲后转发。缓冲阶段头未发出，失败仍可给网关形状的错误。
-	if err := p.copyBuffered(w, resp); err != nil {
+	n, err := p.copyBuffered(w, resp)
+	if hs != nil {
+		hs.respBytes = n
+	}
+	if err != nil {
+		if hs != nil && !errors.Is(err, errClientWriteFailed) {
+			// 写客户端失败已在响应头发出后发生，客户端视角是断流——照实记
+			hs.err = err
+		}
 		switch {
 		case errors.Is(err, errNonStreamTooLarge):
 			writeGatewayError(w, http.StatusBadGateway, "api_error",
@@ -131,6 +229,50 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("上游响应读取失败：%v", err), true)
 		}
 	}
+}
+
+func (p *Proxy) captureLimit() int64 {
+	if p.CaptureResponseLimit <= 0 {
+		return DefaultNonStreamLimit
+	}
+	return p.CaptureResponseLimit
+}
+
+// captureReader 在读取上游响应体时同步捕获有界副本（T1.7b）：
+// 转发路径读到的字节原样透传，捕获只是旁路；到顶后丢弃剩余字节并置 full。
+// 请求作用域内创建、随请求消亡——并发归属天然正确（无需全局回调）。
+type captureReader struct {
+	rc    io.Reader
+	buf   *bytes.Buffer
+	limit int64
+	full  *bool
+}
+
+func (c *captureReader) Read(p []byte) (int, error) {
+	n, err := c.rc.Read(p)
+	if n > 0 && !*c.full {
+		if room := c.limit - int64(c.buf.Len()); room > 0 {
+			if int64(n) <= room {
+				c.buf.Write(p[:n])
+			} else {
+				c.buf.Write(p[:room])
+				*c.full = true
+			}
+		} else {
+			*c.full = true
+		}
+	}
+	return n, err
+}
+
+// Close 委托给底层读源（上游 Body 的关闭仍由 ServeHTTP 的 defer 负责——本方法
+// 只为满足 resp.Body 的 io.ReadCloser 形状；委托语义保持单一关闭点不变）。
+func (c *captureReader) Close() error {
+	type closer interface{ Close() error }
+	if cl, ok := c.rc.(closer); ok {
+		return cl.Close()
+	}
+	return nil
 }
 
 func (p *Proxy) writeTimeout() time.Duration {
@@ -152,20 +294,19 @@ func (p *Proxy) nonStreamLimit() int64 {
 var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
 
 // copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
-func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) error {
+// 返回写给客户端的字节数（T1.7b：RequestInfo.RespBytes 的来源）。
+func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) (int64, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, p.nonStreamLimit()+1))
 	if err != nil {
-		return fmt.Errorf("gateway: 读取上游响应: %w", err)
+		return 0, fmt.Errorf("gateway: 读取上游响应: %w", err)
 	}
 	if int64(len(body)) > p.nonStreamLimit() {
-		return errNonStreamTooLarge
+		return 0, errNonStreamTooLarge
 	}
 	copyResponseHeader(w, resp, 1, false) // 非流式有定长，Content-Length 原样保留
 	w.WriteHeader(resp.StatusCode)
-	if _, err := w.Write(body); err != nil {
-		return fmt.Errorf("%w: %v", errClientWriteFailed, err)
-	}
-	return nil
+	n, err := w.Write(body)
+	return int64(n), err
 }
 
 // attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，
