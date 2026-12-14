@@ -29,7 +29,7 @@ func parseMetrics(t *testing.T, m *Metrics) map[string]*dto.MetricFamily {
 	}
 	// 不用零值 TextParser：common v0.72 起零值无名称校验方案，解析即 panic——
 	// 显式传 promhttp 文本暴露所用同一套校验方案。
-	p := expfmt.NewTextParser(model.NameValidationScheme)
+	p := expfmt.NewTextParser(model.UTF8Validation)
 	fams, err := p.TextToMetricFamilies(strings.NewReader(rec.Body.String()))
 	if err != nil {
 		t.Fatalf("TextParser 解析失败（验收 2）: %v\n--- 原始输出 ---\n%s", err, rec.Body.String())

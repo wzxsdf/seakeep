@@ -287,8 +287,10 @@ func TestHook_FirstByte_StreamDelayed(t *testing.T) {
 	if i.FirstByte < 60*time.Millisecond {
 		t.Errorf("FirstByte = %v，应反映首字节前 ~80ms 延迟（下界 60ms）", i.FirstByte)
 	}
-	if i.FirstByte > time.Duration(i.DurationMS)*time.Millisecond {
-		t.Errorf("FirstByte(%v) 不得大于总时长(%dms)", i.FirstByte, i.DurationMS)
+	// +1ms：DurationMS 是 Milliseconds() 向下截断（81.4796ms→81），FirstByte 是
+	// 未截断的 Duration——同一时钟两次取样，截断余量必须留给比较（-count=10 实测flake）
+	if i.FirstByte > time.Duration(i.DurationMS+1)*time.Millisecond {
+		t.Errorf("FirstByte(%v) 不得大于总时长(%dms+截断余量)", i.FirstByte, i.DurationMS)
 	}
 }
 

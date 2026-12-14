@@ -15,8 +15,26 @@
 
 实时进度看板：**[docs/PROGRESS.md](docs/PROGRESS.md)**（当前在哪、下一步做什么、可直接粘贴的
 启动指令；每个任务会话结束由编码 Agent 刷新）。里程碑路线图见
-[docs/02-实施计划.md](docs/02-实施计划.md)。在 v0.1 之前，所有子命令都是
-「尚未实现」的占位桩——这是刻意的诚实，不是遗漏。
+[docs/02-实施计划.md](docs/02-实施计划.md)。当前真实可用的子命令：`serve`（透明代理）与
+`mock`（脚本化假上游）；`chaos` / `lab` / `check` / `agent` 仍是占位桩——
+这是刻意的诚实，不是遗漏。
+
+## 30 秒试用（M1：透明管道）
+
+```bash
+go build -o seakeep ./cmd/seakeep
+./seakeep serve                       # 默认只听 127.0.0.1:8787，上游官方 API
+# 另开终端，把 Claude Code 指过来（不改全局配置）：
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude -p "三句话总结 docs/00-总览.md" \
+  --settings '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787"}}'
+```
+
+- 网关逐字节透传（契约 C1–C14，见 `docs/contract-coverage.md`）；鉴权由客户端自带，
+  网关不解析不落盘。
+- `curl 127.0.0.1:8787/metrics`：Prometheus 文本格式的请求/时长/TTFT/token 指标
+  （标签只有有限集合：状态码 × 是否流式——模型名等高基数字段不进标签）。
+- 可选：`--record-dir <dir>` 按日滚动写 JSONL 元数据（默认关；`--record-content`
+  开启正文并经脱敏）；`--log-level <debug|info|warn|error>` JSON 日志到 stderr。
 
 ## 开发
 

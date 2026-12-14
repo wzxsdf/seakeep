@@ -413,7 +413,7 @@ func fetchMetrics(t *testing.T, tsURL string) map[string]*dto.MetricFamily {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/metrics 状态码 = %d", resp.StatusCode)
 	}
-	p := expfmt.NewTextParser(model.NameValidationScheme)
+	p := expfmt.NewTextParser(model.UTF8Validation)
 	fams, err := p.TextToMetricFamilies(resp.Body)
 	if err != nil {
 		t.Fatalf("TextParser 解析失败（验收 2）: %v", err)

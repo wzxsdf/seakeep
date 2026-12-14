@@ -83,11 +83,6 @@ func isLoopbackListen(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// nopCloser 是「不录制」装配形态的资源回收函数。
-type nopCloser struct{}
-
-func (nopCloser) Close() error { return nil }
-
 // multiCloser 依次关闭资源（录制文件 → 总线）：总线 Close 会排空队列，
 // 必须在录制器之后关（录制不走总线，但顺序表达依赖方向：先落盘后停遥测）。
 type multiCloser []io.Closer
