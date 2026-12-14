@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -294,5 +295,37 @@ func TestServe_CommandFlags(t *testing.T) {
 		if f.DefValue != want {
 			t.Errorf("--%s 默认值 = %q, want %q", name, f.DefValue, want)
 		}
+	}
+}
+
+// TestServe_RunServeShutdownOnContextCancel：runServe 的优雅关闭语义（T1.7b）。
+// 真实 Ctrl-C 是 Windows 控制台事件，进程外无法可靠注入（Git Bash kill -INT 实测
+// 无效）——本测试用「预取消的 context」走同一分支（ctx.Done → Shutdown → closer），
+// 确定性且跨平台；信号键击的端到端验证归 T1.8 真实终端手动执行。
+func TestServe_RunServeShutdownOnContextCancel(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 预取消：runServe 装配后立刻走优雅关闭分支
+	out := &bytes.Buffer{}
+	if err := runServe(ctx, out, ServeOptions{
+		Listen:   "127.0.0.1:0", // 端口 0：由内核分配，不依赖固定端口
+		Upstream: up.URL, RecordDir: dir,
+	}); err != nil {
+		t.Fatalf("runServe（预取消 ctx）应干净返回: %v", err)
+	}
+	// closer 已在 defer 执行：录制目录留下当日空文件即证明资源回收链路走通
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("录制文件未创建（closer 未执行或装配失败）: err=%v entries=%d", err, len(entries))
+	}
+	if !strings.Contains(out.String(), "listening on") {
+		t.Fatalf("缺少监听提示行: %q", out.String())
 	}
 }
