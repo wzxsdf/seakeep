@@ -16,6 +16,7 @@ package telemetry
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -105,8 +106,8 @@ func (m *Metrics) Handle(e Event) {
 	m.requests.WithLabelValues(strconv.Itoa(e.Status), strconv.FormatBool(e.Stream)).Inc()
 	m.attempts.Inc()
 	m.duration.Observe(float64(e.DurationMS))
-	if e.FirstByteMS > 0 {
-		m.ttft.Observe(float64(e.FirstByteMS))
+	if e.FirstByte > 0 {
+		m.ttft.Observe(float64(e.FirstByte) / float64(time.Millisecond))
 	}
 	if e.Truncated {
 		m.truncated.Inc()

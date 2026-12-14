@@ -41,8 +41,8 @@ type Event struct {
 	ParseErrs       int
 	Truncated       bool
 	DurationMS      int64
-	FirstByteMS     int64  // 上游首响应体字节时延；0 = 无响应体字节（上游未达/空体）
-	Err             string // 网关侧错误摘要（网关自身生成的消息，不含密钥）；正常收尾为空
+	FirstByte       time.Duration // 上游首响应体字节时延；0 = 无响应体字节（上游未达/空体）。保留 Duration 而非 ms 整数：亚毫秒样本不丢精度（回环 TTFT 主体就在毫秒以下）
+	Err             string        // 网关侧错误摘要（网关自身生成的消息，不含密钥）；正常收尾为空
 }
 
 // Handler 是总线订阅者。契约（doc.go 同口径）：必须快速返回——单队列顺序分发，

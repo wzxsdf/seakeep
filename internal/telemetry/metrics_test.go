@@ -6,6 +6,7 @@ package telemetry
 
 import (
 	"fmt"
+	"time"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -55,7 +56,7 @@ func keys(m map[string]*dto.MetricFamily) []string {
 
 func TestMetrics_AllSevenNamesParseable(t *testing.T) {
 	m := NewMetrics()
-	m.Handle(Event{Kind: KindRequestDone, Status: 200, Stream: true, DurationMS: 42, FirstByteMS: 3, EstInputTokens: 100})
+	m.Handle(Event{Kind: KindRequestDone, Status: 200, Stream: true, DurationMS: 42, FirstByte: 3 * time.Millisecond, EstInputTokens: 100})
 	fams := parseMetrics(t, m)
 	for _, name := range []string{
 		"seakeep_requests_total",
@@ -112,13 +113,13 @@ func TestMetrics_LabelCardinalityBounded(t *testing.T) {
 
 func TestMetrics_TTFTGateAndTruncated(t *testing.T) {
 	m := NewMetrics()
-	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByteMS: 0}) // 无响应体字节：不进 ttft
+	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByte: 0}) // 无响应体字节：不进 ttft
 	fams := parseMetrics(t, m)
 	if c := wantMetric(t, fams, "seakeep_ttft_ms").Metric[0].Histogram.GetSampleCount(); c != 0 {
-		t.Fatalf("FirstByteMS=0 不应进 ttft 直方图，count=%d", c)
+		t.Fatalf("FirstByte=0 不应进 ttft 直方图，count=%d", c)
 	}
-	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByteMS: 7})
-	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByteMS: 13, Truncated: true})
+	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByte: 7 * time.Millisecond})
+	m.Handle(Event{Kind: KindRequestDone, Status: 200, FirstByte: 13 * time.Millisecond, Truncated: true})
 	fams = parseMetrics(t, m)
 	ttft := wantMetric(t, fams, "seakeep_ttft_ms").Metric[0].Histogram
 	if ttft.GetSampleCount() != 2 {
