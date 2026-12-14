@@ -20,24 +20,24 @@ const KindRequestDone Kind = "request_done"
 // 等于无界内存），且「默认不存内容」（AGENTS 不可协商项 4）的防线不因遥测松动。
 // 需要正文的消费者（录制器）走 serve 装配层的同步直取，不经总线。
 // Model 等高基数字段允许进事件（供日志与 T2.2 存储按行存取），但**绝不进指标标签**
-//（验收 3，metrics.go 是唯一写标签的地方）。
+// （验收 3，metrics.go 是唯一写标签的地方）。
 type Event struct {
 	Kind Kind
 	Time time.Time // 收尾时刻（适配层盖戳）
 
-	ReqID   uint64 // 进程内自增序号：日志与 T2.2 存储的关联键（上游 request-id 归 T2.4）
-	Method  string
-	Path    string
+	ReqID    uint64 // 进程内自增序号：日志与 T2.2 存储的关联键（上游 request-id 归 T2.4）
+	Method   string
+	Path     string
 	RawQuery string
-	Model   string
-	Stream  bool
+	Model    string
+	Stream   bool
 
-	Status          int    // 上游状态码；0 = 未到达上游（网关自身错误）
-	ReqBytes        int64  // 请求体字节数（不含正文）
+	Status          int   // 上游状态码；0 = 未到达上游（网关自身错误）
+	ReqBytes        int64 // 请求体字节数（不含正文）
 	RespBytes       int64
 	RespContentType string
 	EstInputTokens  int
-	Events          int    // 流式事件数；非流式 0
+	Events          int // 流式事件数；非流式 0
 	ParseErrs       int
 	Truncated       bool
 	DurationMS      int64
@@ -54,7 +54,7 @@ type Handler func(Event)
 // Publish 永不阻塞、永不使请求失败。
 //
 // 单 dispatcher goroutine 顺序回调全部 Handler；订阅者在装配期经 NewBus 固定
-//（serve 装配层知道全部消费者），不提供运行期增删——那需要锁与停顿语义，v0.2 无此需要。
+// （serve 装配层知道全部消费者），不提供运行期增删——那需要锁与停顿语义，v0.2 无此需要。
 // Close 关闭队列，dispatcher 把余量投递完后退出（优雅关闭不丢已入队事件）；
 // Close 之后 Publish 按丢弃计数、不 panic。
 type Bus struct {
@@ -89,7 +89,7 @@ func NewBus(capacity int, handlers ...Handler) *Bus {
 }
 
 // DefaultBusCapacity 是总线队列默认容量：元数据级事件（几百字节/条）在个人流量
-//（每天数千到数十万请求，ADR-0008）下毫秒级消费即可承接；1024 提供瞬时突发的缓冲。
+// （每天数千到数十万请求，ADR-0008）下毫秒级消费即可承接；1024 提供瞬时突发的缓冲。
 const DefaultBusCapacity = 1024
 
 // dispatch 是唯一消费者：顺序扇出到全部 Handler。q 由 Close 关闭，

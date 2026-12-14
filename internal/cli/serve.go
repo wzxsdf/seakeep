@@ -35,11 +35,11 @@ const (
 // ServeOptions 是 serve 的装配参数（flag → opts → assembleServe → runServe）。
 // 全部有默认值：零值即「默认只听本机 8787、上游官方 API、不录制」。
 type ServeOptions struct {
-	Listen        string // 默认 defaultServeListen；只允许回环
-	Upstream      string // 默认 defaultServeUpstream；上游地址只来自配置
-	RecordDir     string // 空 = 不录制
-	RecordContent bool   // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
-	LogLevel      string // 默认 "info"；非法值装配期显式失败
+	Listen        string    // 默认 defaultServeListen；只允许回环
+	Upstream      string    // 默认 defaultServeUpstream；上游地址只来自配置
+	RecordDir     string    // 空 = 不录制
+	RecordContent bool      // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
+	LogLevel      string    // 默认 "info"；非法值装配期显式失败
 	LogOut        io.Writer // 日志输出；nil 取 os.Stderr（测试注入 buffer / io.Discard）
 }
 

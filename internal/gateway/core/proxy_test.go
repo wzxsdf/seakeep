@@ -11,82 +11,11 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 )
-
-// matrixBody 覆盖 C8/C9 的关键元素：system 数组（不合并/不重排）、cache_control、
-// tools、metadata.user_id（JSON 字符串）、未知顶层字段（C5/C9 开放集合）。
-const matrixBody = `{"model":"claude-sonnet-4-5","max_tokens":64,"stream":true,
-"system":[{"type":"text","text":"你是一个诚实的助手","cache_control":{"type":"ephemeral"}}],
-"tools":[{"name":"get_weather","description":"查天气","input_schema":{"type":"object"}}],
-"messages":[{"role":"user","content":[{"type":"text","text":"上海明天天气如何"}]}],
-"metadata":{"user_id":"{\"sub\":\"user-1\",\"fallback_check\":true}"},
-"some_future_field":{"beta_paired":true}}`
-
-func mustURL(t *testing.T, raw string) *url.URL {
-	t.Helper()
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("解析地址 %q: %v", raw, err)
-	}
-	return u
-}
-
-// startProxy 把 Proxy 挂到回环随机端口；空闲连接与服务器都在测试结束时回收。
-func startProxy(t *testing.T, upstream *url.URL) (*httptest.Server, *Proxy) {
-	t.Helper()
-	p := NewProxy(upstream)
-	ts := httptest.NewServer(p)
-	t.Cleanup(func() {
-		if p.Client != nil { // 红阶段的桩可能没装配 Client
-			p.Client.CloseIdleConnections()
-		}
-		ts.Close()
-	})
-	return ts, p
-}
-
-// capturedRequest 是上游收到的请求快照（用于断言「上游看到了什么」）。
-type capturedRequest struct {
-	method   string
-	path     string
-	rawQuery string
-	host     string
-	header   http.Header
-	body     []byte
-}
-
-// newCaptureUpstream 起一个记录收到的请求、固定回 200 "ok" 的上游。
-func newCaptureUpstream(t *testing.T) (*httptest.Server, func() capturedRequest) {
-	t.Helper()
-	var mu sync.Mutex
-	var got capturedRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "读取失败", http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		got = capturedRequest{
-			method: r.Method, path: r.URL.EscapedPath(), rawQuery: r.URL.RawQuery,
-			host: r.Host, header: r.Header.Clone(), body: body,
-		}
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(ts.Close)
-	return ts, func() capturedRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		return got
-	}
-}
 
 // TestProxy_HeaderMatrix 是验收 1：C5（头开放集合逐值透传）+ C8（system/cache_control
 // 原样）+ C9（请求体逐字节）。口径：头值逐字节、头名集合大小写不敏感（Go 栈做 MIME

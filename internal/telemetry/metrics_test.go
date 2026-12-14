@@ -6,11 +6,11 @@ package telemetry
 
 import (
 	"fmt"
-	"time"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"

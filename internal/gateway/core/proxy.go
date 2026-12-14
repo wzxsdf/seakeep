@@ -56,7 +56,7 @@ type RequestInfo struct {
 	Truncated         bool
 	DurationMS        int64
 	FirstByte         time.Duration // 首个上游响应体字节的时延；0 = 无响应体字节（上游未达、纯头响应——Read 返回 n>0 至少跨越一次系统调用，真实到达不可能为 0）
-	Err               error // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
+	Err               error         // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL

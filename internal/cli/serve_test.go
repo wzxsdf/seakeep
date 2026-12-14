@@ -494,7 +494,7 @@ func TestServe_MetricsEndpoint(t *testing.T) {
 }
 
 // TestServe_MetricsNotForwardedToUpstream：/metrics 由网关本地应答，不透传上游
-//（上游收不到该路径的任何请求——Anthropic API 无此路径，占用无冲突）。
+// （上游收不到该路径的任何请求——Anthropic API 无此路径，占用无冲突）。
 func TestServe_MetricsNotForwardedToUpstream(t *testing.T) {
 	var upstreamSawMetrics bool
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
