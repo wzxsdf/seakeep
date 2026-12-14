@@ -7,42 +7,36 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-13（**T1.7 已合并 → `bc3cd9d`**：一轮审查 Request changes → 处置 `e19f5d5` → 复审 Approve；下一步：serve 接线小任务（T1.7b）→ T1.8）
+> 最后更新：2026-12-14（**T1.7b serve 接线已实现，PR 开出待合并前审查**——T1.8 的硬前置就绪；T1.7 已合并 `bc3cd9d`）
 
 ## 一句话状态
 
-**M1 · 透明管道，进行中（7/8）**——T1.1–T1.7 已合并（T1.7 录制器：JSONL 一行一请求、UTC 按日滚动、五类密钥脱敏且**先脱敏后截断**、写失败计数自愈，覆盖率 96.8%）；下一步：**serve 接线小任务**（T1.7b，挂账兑现，T1.8 硬前置）→ **T1.8 接真实 Claude Code（你本人 + AI 协助）**。
+**M1 · 透明管道，进行中（7/8）**——T1.1–T1.7 已合并；**T1.7b · serve 接线最小闭环已实现**（`seakeep serve` 装配 Proxy + 录制器，默认只听 127.0.0.1:8787、上游只来自配置、录制默认关；core 请求级 hook 落地，覆盖率 core 92.3%），PR 待审查与合并；下一步：审查 PR → 合并 → **T1.8 接真实 Claude Code（你本人 + AI 协助）**。
 
 ## 现在该做什么（照着做即可）
 
-1. 拍板 serve 接线的任务号（暂填 **T1.7b**，以你为准），开一个**新的**编码 Agent 会话，粘贴下方「启动指令」——它先给 ≤ 15 行计划，你**确认后**它才写码；
-2. 实现会话开 PR 后，把「审查与对抗」模板里的 PR 号回填，开**新的**审查者会话（**合并前审查**），对抗者紧随其后；
-3. 你读测试与 diff，批准后在 GitHub 上合并；
-4. serve 接线合并后，做 **T1.8 接入真实 Claude Code 并取证**（02 原文：你本人 + AI 协助，不再走普通启动指令）。
+1. 开一个**新的**审查者会话，把下方「审查与对抗」模板粘给它（任务号 T1.7b，PR #15）——**合并前审查**；对抗者紧随其后；
+2. 你读测试与 diff，批准后在 GitHub 上合并；
+3. 合并后做 **T1.8 接入真实 Claude Code 并取证**（02 原文：你本人 + AI 协助，不走普通启动指令——`ANTHROPIC_BASE_URL=http://127.0.0.1:8787` 启动 Claude Code 跑只读小任务，回环 TTFT 开销 p99 < 5 ms、金样本入库、回答待复核 1）。
 
-### 启动指令（当前任务：serve 接线，任务号暂填 T1.7b 以你拍板为准；T1.7 已合并，可直接粘贴）
+### 启动指令（当前任务：T1.8，人本人 + AI 协助——不走普通启动指令，要点备忘）
 
 ```text
-你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
-1. AGENTS.md
-2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
-3. docs/00-总览.md
-4. docs/03-工程实践手册.md 的 §1–§5
-5. docs/tasks/T1.7b.md（若不存在，由你按手册 §4 步骤 1 代笔起草）与 docs/02-实施计划.md 的 T1.8（serve 是它的前置）
-
-本次只做 serve 接线最小闭环（挂账兑现）：`seakeep serve` 把 gateway/core 的 Proxy
-与 internal/record 的录制器装配起来，默认只听 127.0.0.1:8787，上游地址只来自配置；
-ANTHROPIC_BASE_URL 指向它即可透传。在分支 t/T1.7b-serve-wiring 上工作。按手册的
-任务生命周期执行：先给不超过 15 行的实现计划，等我确认后再写代码。测试先行。
-完成后运行 make check，把完整输出原样贴在 PR 描述里，然后开 PR（base: main）。
-会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
+T1.8 由你本人 + AI 协助完成（02 原文）：
+1. 合并 serve 接线 PR 后，本地构建并启动：seakeep serve（默认 127.0.0.1:8787，
+   建议加 --record-dir 指定录制目录；--record-content 按需开启）；
+2. 另开终端 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 启动真实 Claude Code，
+   跑一个只读小任务，确认无感；
+3. 取证：回环下新增 TTFT 开销 p99 < 5 ms（数据入库）；选 3–5 条脱敏样本入
+   testdata/golden/；docs/facts.md 回答待复核 1（x-client-request-id 是否发送、
+   会话头与 OTel session.id 是否同值）并记取证方法。
 ```
 
 ### 审查与对抗（合并前做，任务号跟随当前任务：T1.7b → PR 号开出后回填）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T1.7b.md，审查 PR <回填>。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T1.7b.md，审查 PR #15。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -65,7 +59,7 @@ ANTHROPIC_BASE_URL 指向它即可透传。在分支 t/T1.7b-serve-wiring 上工
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
 
-### 本周（2026-12-09 – 12-13）
+### 本周（2026-12-09 – 12-15）
 
 | 任务 | 状态 | 备注 |
 | - | - | - |
@@ -76,13 +70,14 @@ ANTHROPIC_BASE_URL 指向它即可透传。在分支 t/T1.7b-serve-wiring 上工
 | T1.5 代理核心·流式泵 | ✅ done | PR #12 已合并（2026-12-13 → `47966c7`）：一轮 Request changes 审查处置完毕（critical-1 CI 红灯 + major-1 写截止语义重排 + minor-1/2/3），终态覆盖率 core 90.5%/sse 97.2%、实现 239 行；**并入挂账随合并自动关闭**（issue #2 sse 帧配额选 A、issue #11 响应头超时 120s、minor-2 调用点断言） |
 | T1.6 契约测试集 | ✅ done | PR #13 已合并（2026-12-13 → `e993727`）：13 条 `TestContract_*`（C1–C10/C12–C14）黑盒固化 + mock↔泵端到端；**变异抽样 3/3 全被抓**；一轮审查 **Approve**——2 minor 已处置（C10 补 400 子用例、413/400/502 三形态齐测；变异「不受累」说法按全包红名单更正：M1→HeaderMatrix、M2→+Parity、M3→+UpstreamErrorPassthrough/TestCopyResponseHeader），nit-1 记挂账、nit-2 已改。注：看板的 Approve 落账提交（`d7ec0bf`）因合并时序滞留远端分支未进 main，内容已由本行收编 |
 | T1.7 录制器 | ✅ done | PR #14 已合并（2026-12-13 → `bc3cd9d`）：JSONL 一行一请求、UTC 按日滚动、五类密钥脱敏**先全量脱敏后截断**、写失败计数自愈、头白名单（C12 全集）；红→绿（`422e592` 实测 7 败→`2a87caa`）、覆盖率 **96.8%**、实现 281 insertions；**零核心 diff**（订阅接线归 serve 任务）；审查：一轮 Request changes（major-1 跨界残段/base64 豁免两个泄漏口）→ 处置 `e19f5d5`（修复 + `TestRecord_RedactBeforeTruncate` 回归 + tchar 全集 + 证据数字更正 + gotchas 元规则）→ 复审 **Approve**（探针重放 + 顺序回退变异双向验证闭环） |
+| T1.7b serve 接线 | 🔄 in-review | PR #15（2026-12-14）：`seakeep serve` 装配 Proxy + 录制器（默认只听 127.0.0.1:8787、非回环装配期拒绝、上游只来自配置、录制默认关）；core 请求级 hook `OnRequestDone` 每请求恰一次 + 有界响应捕获；红→绿 12 测试、覆盖率 core **92.3%**、实现 385 insertions；root_test.go 移出 serve 已 §8.3 披露；冒烟（真实二进制 + mock 上游）全对 |
 
 ## 挂账与待决
 
 - [issue #2](https://github.com/wzxsdf/seakeep/issues/2)：internal/sse 的 dataBuf 无帧级上限（评审 R3）→ ✅ 已修复合并并关闭（PR #12 → `47966c7`，2026-12-13；**选 A：解析器自身有界**，`ErrFrameTooLong` 默认 16 MiB）
 - [issue #3](https://github.com/wzxsdf/seakeep/issues/3)：CI 的 Node.js 20 弃用告警 → M1 出口前顺手升级 actions 版本
 - [issue #8](https://github.com/wzxsdf/seakeep/issues/8)：mock Generator 并发数据竞争（T1.3 事后审计 major-1）→ ✅ 已修复并合并（PR #9，2026-12-11，issue 已自动关闭）
-- **serve 接线（T1.8 硬前置，挂账兑现）**：`seakeep serve` 最小闭环——Proxy + 录制器装配、默认绑 127.0.0.1:8787、上游只来自配置；含「订阅核心事件的请求级 hook」的落点（T1.7 口径 1）。核心已完成（T1.4–T1.7），此任务 T1.8 前落地
+- **serve 接线（T1.8 硬前置，挂账兑现）**：✅ 已实现待审（PR #15，2026-12-14）——`seakeep serve` 最小闭环 + core 请求级 hook（T1.7 口径 1 落点）；合并即兑现
 - **T1.7 复审 nit（非阻塞挂账）**：`Recorder` 的 `cl.Truncated` 按原始 body 长度判定而截断作用于脱敏后 body——短密钥→长占位符的膨胀在极限边缘可切尾而标记仍为 false（纯标记精度，无安全影响）→ T2.x 接遥测时顺手改为按脱敏后长度判定，或届时开 issue
 - **流程欠账（审计 minor-1）**：T1.3 的 PR #6/#7 合并前未经 review——T1.4 起恢复合并前审查（T1.4/T1.5 一轮 Request changes 处置后合并、T1.6/T1.7 Approve 后合并），**连续四个任务已清偿，固化为默认流程**
 - T1.1 验收线修订记录：人拍板选 A（原 ≥300 MB/s 不可稳定复现）——先例：验收标准可以修订，但必须留拍板记录与测量规程
