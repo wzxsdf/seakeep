@@ -88,6 +88,12 @@ func assembleServe(opts ServeOptions) (http.Handler, io.Closer, error) {
 	proxy := core.NewProxy(u)
 	var closer io.Closer = nopCloser{}
 	if opts.RecordDir != "" {
+		// --record-dir 是用户意图：目录不存在就建出来（含多级）。record.New 保持
+		// T1.7 的「目录必须可用否则显式报错」语义不放宽——创建动作属于装配层
+		// 把用户输入变成可用配置的职责（T1.8 runbook 首跑实测缺陷）。
+		if err := os.MkdirAll(opts.RecordDir, 0o755); err != nil {
+			return nil, nil, fmt.Errorf("serve: 创建录制目录 %s: %w", opts.RecordDir, err)
+		}
 		rec, err := record.New(record.Config{Dir: opts.RecordDir, Content: opts.RecordContent})
 		if err != nil {
 			return nil, nil, fmt.Errorf("serve: 打开录制目录 %s: %w", opts.RecordDir, err)

@@ -298,6 +298,43 @@ func TestServe_CommandFlags(t *testing.T) {
 	}
 }
 
+// TestServe_RecordDirAutoCreated：--record-dir 指向不存在的目录时装配层自动创建
+// （人方 T1.8 runbook 首跑实测缺陷：record.New 按 T1.7 语义要求目录已可用，
+// 但 serve 的 --record-dir 是用户意图——目录应当被建出来而不是报错）。
+func TestServe_RecordDirAutoCreated(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	dir := filepath.Join(t.TempDir(), "nested", "records") // 两级都不存在
+
+	h, closer, err := assembleServe(ServeOptions{
+		Listen: "127.0.0.1:8787", Upstream: up.URL, RecordDir: dir})
+	if err != nil {
+		t.Fatalf("不存在的 record-dir 应被自动创建而非报错: %v", err)
+	}
+	if st, serr := os.Stat(dir); serr != nil || !st.IsDir() {
+		t.Fatalf("装配后目录仍未创建: err=%v", serr)
+	}
+	ts := httptest.NewServer(h)
+	resp, err := http.Post(ts.URL+"/v1/messages", "application/json",
+		strings.NewReader(serveSentinelBody))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	ts.Close()
+	if err := closer.Close(); err != nil {
+		t.Fatalf("closer: %v", err)
+	}
+	if readServeRecordDir(t, dir) == "" {
+		t.Fatal("录制文件为空")
+	}
+}
+
 // TestServe_RunServeShutdownOnContextCancel：runServe 的优雅关闭语义（T1.7b）。
 // 真实 Ctrl-C 是 Windows 控制台事件，进程外无法可靠注入（Git Bash kill -INT 实测
 // 无效）——本测试用「预取消的 context」走同一分支（ctx.Done → Shutdown → closer），
