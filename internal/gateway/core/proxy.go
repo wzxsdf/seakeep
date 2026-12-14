@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/sse"
 )
 
@@ -26,6 +27,35 @@ type Proxy struct {
 	OnPumpDone     func(PumpResult) // 流式泵收尾回调（截断/错误信息在此）
 	WriteTimeout   time.Duration    // 泵向客户端单次写的超时；<=0 取 DefaultWriteTimeout
 	NonStreamLimit int64            // 非流式响应缓冲上限；<=0 取 DefaultNonStreamLimit
+
+	// T1.7b 起的请求级 hook（serve 录制适配层的接驳点；core 不 import record）。
+	OnRequestDone        func(RequestInfo) // 每请求收尾恰好一次；与 CaptureResponse 搭配
+	CaptureResponse      bool              // true 时捕获响应体进 RequestInfo.ResponseBody（content 模式才开，省内存）
+	CaptureResponseLimit int64             // 捕获上限；<=0 取 DefaultNonStreamLimit
+}
+
+// RequestInfo 是一次请求收尾的摘要快照（T1.7b）。core 不 import record：这里只给
+// 核心已知事实的开放集合，映射到 record.RequestRecord 在 cli 适配层完成。
+// Header 是请求头快照引用（含鉴权头）——消费方只允许按白名单抽取字段，
+// 整体序列化即违反「密钥不落地」（AGENTS 不可协商项 6）。
+type RequestInfo struct {
+	Method            string
+	Path              string
+	RawQuery          string
+	Header            http.Header // ReadRequest 时的 Clone 快照
+	Meta              anthropic.RequestMeta
+	MetaErr           error
+	RequestBody       []byte // 请求体快照引用（零拷贝）；超限拒绝路径为 nil
+	Status            int    // 上游状态码；0 = 未到达上游（网关自身错误）
+	RespContentType   string
+	RespBytes         int64
+	ResponseBody      []byte // 捕获的响应体（CaptureResponse=true 时；上限内）
+	RespBodyTruncated bool   // 响应捕获达到上限被截断
+	Events            int    // 流式 PumpResult 元数据；非流式为 0
+	ParseErrs         int
+	Truncated         bool
+	DurationMS        int64
+	Err               error // 上游不可达/读上游失败/写客户端失败/请求体超限；正常收尾为 nil
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
