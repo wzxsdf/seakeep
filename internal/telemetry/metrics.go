@@ -1,0 +1,117 @@
+package telemetry
+
+// T2.1 验收 2/3 的落点：Prometheus 指标注册与 /metrics 处理器。
+//
+// 基数纪律（验收 3，本文件是全仓库唯一写指标标签的地方）：
+//   - requests_total 的标签只有 code（上游 HTTP 状态码，有限集合；"0" = 未到达上游）
+//     与 stream（true/false）；
+//   - tokens_total 的标签只有 kind（TokenKind 常量集合）；
+//   - 模型名、路径、查询串、头值、上游 URL 一律不进标签——它们进 Event（日志与
+//     T2.2 存储按行存取），绝不进 metrics 维度。
+//
+// 每个 Metrics 实例持有独立的 prometheus.Registry（不碰全局 DefaultRegisterer——
+// AGENTS 禁包级可变状态，也避免测试互相污染；代价是暴露面只有 seakeep_* 指标，
+// 没有 Go 运行时指标，v0.2 这是刻意的）。
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// TokenKind 是 tokens_total 的 kind 标签取值（有限集合，验收 3）。
+type TokenKind string
+
+// TokenKindInputEst 是请求侧估算输入 token（T2.1 首期唯一来源：ParseRequest 的
+// EstimateTokens）；真实 usage（message_delta 累计值）随 T2.4 计价接入后新增 kind。
+const TokenKindInputEst TokenKind = "input_est"
+
+// durationBucketsMs 覆盖 LLM 请求的真实时长谱（100ms–120s 为主体）；
+// ttftBucketsMs 覆盖首字节时延谱（回环网关开销 ~1ms 到慢上游 10s）。
+var (
+	durationBucketsMs = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000}
+	ttftBucketsMs     = []float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
+)
+
+// Metrics 是 serve 的指标集：七个 seakeep_* 指标（02 §T2.1 清单）+ Handler。
+type Metrics struct {
+	reg       *prometheus.Registry
+	requests  *prometheus.CounterVec // {code, stream}
+	duration  prometheus.Histogram
+	ttft      prometheus.Histogram
+	attempts  prometheus.Counter
+	truncated prometheus.Counter
+	tokens    *prometheus.CounterVec // {kind}
+	dropped   prometheus.Counter
+}
+
+// NewMetrics 构造并注册全部指标（自带 Registry）。
+func NewMetrics() *Metrics {
+	reg := prometheus.NewRegistry()
+	m := &Metrics{
+		reg: reg,
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "seakeep_requests_total",
+			Help: "收尾的代理请求数；code=上游状态码（0=未到达上游），stream=是否流式",
+		}, []string{"code", "stream"}),
+		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "seakeep_request_duration_ms",
+			Help:    "请求收尾总时长（毫秒，含上游等待与转发）",
+			Buckets: durationBucketsMs,
+		}),
+		ttft: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "seakeep_ttft_ms",
+			Help:    "上游首响应体字节时延（毫秒）；无响应体的请求不计入",
+			Buckets: ttftBucketsMs,
+		}),
+		attempts: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_attempts",
+			Help: "上游 attempt 次数；v0.2 每请求恒 1（单 attempt），M3 重试落地后按次计",
+		}),
+		truncated: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_stream_truncated_total",
+			Help: "上游流未到 message_stop 即结束的请求数（C3 禁伪造，只标记）",
+		}),
+		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "seakeep_tokens_total",
+			Help: "token 计数；kind=input_est 为请求侧估算，真实 usage 随 T2.4 接入",
+		}, []string{"kind"}),
+		dropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_bus_dropped_total",
+			Help: "事件总线因队列满或已关闭而丢弃的事件数（遥测不阻塞请求的代价，验收 1）",
+		}),
+	}
+	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped)
+	return m
+}
+
+// Handler 返回 /metrics 的处理器（文本格式，可被标准 Prometheus 解析）。
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
+}
+
+// DroppedCounter 返回 bus_dropped_total 计数器，供 Bus.SetDropCounter 关联——
+// 丢弃发生在 Bus.Publish 内部，计数器的归属权在 Metrics，接线在装配层完成。
+func (m *Metrics) DroppedCounter() prometheus.Counter { return m.dropped }
+
+// Handle 让 Metrics 可直接作为总线订阅者。只处理 KindRequestDone（未知类别
+// 只忽略不报错——事件类别是开放集合）；attempts 在 v0.2 与请求一一对应。
+func (m *Metrics) Handle(e Event) {
+	if e.Kind != KindRequestDone {
+		return
+	}
+	m.requests.WithLabelValues(strconv.Itoa(e.Status), strconv.FormatBool(e.Stream)).Inc()
+	m.attempts.Inc()
+	m.duration.Observe(float64(e.DurationMS))
+	if e.FirstByteMS > 0 {
+		m.ttft.Observe(float64(e.FirstByteMS))
+	}
+	if e.Truncated {
+		m.truncated.Inc()
+	}
+	if e.EstInputTokens > 0 {
+		m.tokens.WithLabelValues(string(TokenKindInputEst)).Add(float64(e.EstInputTokens))
+	}
+}
