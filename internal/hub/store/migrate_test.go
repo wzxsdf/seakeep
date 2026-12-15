@@ -48,9 +48,11 @@ func TestMigrate_FreshCreatesV1(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO requests (req_id, ts) VALUES (1, 1)`); err != nil {
 		t.Fatalf("v1 建表后插入失败: %v", err)
 	}
-	// 索引存在（EXPLAIN QUERY PLAN 用得上 idx_requests_ts——T2.3 验收的伏笔）
+	// 索引存在（EXPLAIN QUERY PLAN 用得上 idx_requests_ts——T2.3 验收的伏笔）。
+	// 输出列序 (id, parent, notused, detail)：plan 文本在 detail 列。
 	var plan string
-	if err := db.QueryRow(`EXPLAIN QUERY PLAN SELECT * FROM requests WHERE ts > 0`).Scan(&plan, new(string), new(string), new(string)); err != nil {
+	if err := db.QueryRow(`EXPLAIN QUERY PLAN SELECT * FROM requests WHERE ts > 0`).
+		Scan(new(int), new(int), new(int), &plan); err != nil {
 		t.Fatalf("EXPLAIN: %v", err)
 	}
 	if !strings.Contains(plan, "idx_requests_ts") {

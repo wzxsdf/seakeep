@@ -72,8 +72,11 @@ func rowCount(t *testing.T, db *sql.DB) int {
 }
 
 func ev(n int) telemetry.Event {
+	// Time 取当前时刻：保留期清理（重开即跑）会删 14 天前的行——固定历史时间戳
+	// 的样本会被自己人清掉（KillReopen 实测 rows=0 的根因）；旧/新行对照只在
+	// RetentionCleanup 里显式设置。
 	return telemetry.Event{
-		Kind: telemetry.KindRequestDone, Time: time.Unix(1700000000, int64(n)),
+		Kind: telemetry.KindRequestDone, Time: time.Now().Add(time.Duration(n) * time.Millisecond),
 		ReqID: uint64(n), Method: "POST", Path: "/v1/messages", Model: "glm-5.3",
 		Stream: n%2 == 0, Status: 200, ReqBytes: int64(100 + n), RespBytes: int64(200 + n),
 		RespContentType: "application/json", EstInputTokens: n, Events: n,
@@ -129,6 +132,7 @@ func TestStore_QueueFullDropsExactly(t *testing.T) {
 	st := testStore(t, dir, func(c *Config) {
 		c.BatchSize = 1
 		c.FlushInterval = time.Hour
+		c.QueueSize = 2 // 小队列是精确丢弃的前提（默认 1024 不会满——首版漏了这行，Fatalf 后 cleanup 卡 hook 3 分钟超时）
 	})
 	st.flushHook = func() { // 首次 flush 卡住：写者被钉在 flush 里，队列不再被消费
 		select {
@@ -215,7 +219,7 @@ func TestStore_KillReopenSurvivesWAL(t *testing.T) {
 		t.Fatalf("flush 未完成：rows=%d", rowCount(t, db))
 	}
 	st.Handle(ev(3)) // 只进队列、未落盘（随「杀进程」丢弃）
-	abandonForTest(st)
+	st.abandonForTest()
 	_ = db.Close()
 
 	// 重开：已提交的 2 行在；版本不重跑迁移
@@ -255,10 +259,15 @@ func TestStore_DoubleOpenClearError(t *testing.T) {
 	if !waitUntil(func() bool { return rowCount(t, db) == 2 }) {
 		t.Fatalf("双开后首库应可继续写")
 	}
-	// 不同目录互不影响
+	// 不同目录互不影响（对照组 Store 必须关闭：句柄不关会让 TempDir 清理撞
+	// Windows 文件占用——实测踩过）
 	other := t.TempDir()
-	if _, err := New(Config{Dir: other, Now: time.Now}); err != nil {
+	stOther, err := New(Config{Dir: other, Now: time.Now})
+	if err != nil {
 		t.Fatalf("不同目录不应报错: %v", err)
+	}
+	if err := stOther.Close(); err != nil {
+		t.Fatalf("对照 Store Close: %v", err)
 	}
 }
 
