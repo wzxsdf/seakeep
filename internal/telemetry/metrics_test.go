@@ -167,19 +167,33 @@ func TestMetrics_UpstreamUnreachableUsesZeroCode(t *testing.T) {
 
 func TestBus_DropCounterWiredToMetrics(t *testing.T) {
 	m := NewMetrics()
-	bus := NewBus(1, func(Event) {})
+	gate := make(chan struct{}) // 卡住 handler：丢弃数由此确定（与 PublishNeverBlocks 同款手法）
+	got := make(chan struct{}, 1)
+	bus := NewBus(1, func(Event) {
+		select {
+		case got <- struct{}{}:
+		default:
+		}
+		<-gate
+	})
 	bus.SetDropCounter(m.DroppedCounter())
+
+	bus.Publish(Event{Kind: KindRequestDone}) // #1：等它真正进入 handler（与 dispatcher 同步）
+	<-got
+	// 此刻 handler 阻塞、队列（cap=1）容纳 1 个：#2 入队、#3 必落丢弃分支——丢弃数
+	// 确定为 1，与调度顺序无关（初版用 no-op 订阅者 + waitUntil 轮询 Dropped>=2，
+	// dispatcher 在发布间隙消费会让条件永假、空等 2s——CI/本地双复现，审查 critical-1）
 	bus.Publish(Event{Kind: KindRequestDone})
-	bus.Publish(Event{Kind: KindRequestDone}) // 队列 cap=1 且 dispatcher 可能未消费：满 → 丢弃
 	bus.Publish(Event{Kind: KindRequestDone})
-	bus.Publish(Event{Kind: KindRequestDone})
-	if !waitUntil(func() bool { return bus.Dropped() >= 2 }) {
-		t.Fatalf("丢弃未按预期发生：Dropped=%d", bus.Dropped())
+	if dropped, want := bus.Dropped(), int64(1); dropped != want {
+		t.Fatalf("Dropped = %d，期望精确 1（丢弃计数器接线；等值断言失败即时化，不再轮询）", dropped)
 	}
 	fams := parseMetrics(t, m)
-	if got := wantMetric(t, fams, "seakeep_bus_dropped_total").Metric[0].Counter.GetValue(); got != float64(bus.Dropped()) {
-		t.Fatalf("bus_dropped_total = %v，总线原子计数 %d——两计数必须一致", got, bus.Dropped())
+	if c := wantMetric(t, fams, "seakeep_bus_dropped_total").Metric[0].Counter.GetValue(); c != float64(bus.Dropped()) {
+		t.Fatalf("bus_dropped_total = %v，总线原子计数 %d——两计数必须一致", c, bus.Dropped())
 	}
+
+	close(gate) // 放行排空（队列里的 #2 投递），goleak 干净
 	if err := bus.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
