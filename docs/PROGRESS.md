@@ -7,11 +7,11 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-14（**T2.1 遥测底座 in-review**——telemetry 98.1%、/metrics + 双路适配 + slog 落地；M1 已完成待 tag `v0.1`）
+> 最后更新：2026-12-15（**T2.1 in-review，一轮 Request changes 处置完毕待复审**——critical-1 gate 化重写 + CI 全绿；M1 已完成待 tag `v0.1`）
 
 ## 一句话状态
 
-**M1 ✅ 完成（待人打 tag v0.1）**；**M2 第一个任务 T2.1 遥测底座已实现待审**——有界事件总线（永不阻塞/丢弃精确）、7 个 seakeep_* 指标 + `/metrics`、slog JSON 请求日志、core FirstByte 采集、双路口径（录制同步直取/遥测走总线）；挂账兑现 2 件（T1.6 helper 抽离、record 截断标记按脱敏后长度）。
+**M1 ✅ 完成（待人打 tag v0.1）**；**T2.1 一轮审查 Request changes 处置完毕，待复审**——critical-1（DropCounter 测试调度顺序依赖）gate 化重写 `-race -count=30` 0 败 + CI 四门全绿；major-1 白名单补 prometheus/common、client_model；minor-1/2 数字更正（cli 74.7%、实现 +504/−47，gotchas 第四次复犯记录）；nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察。
 
 ## 现在该做什么（照着做即可）
 
@@ -76,7 +76,7 @@
 | T1.7 录制器 | ✅ done | PR #14 已合并（2026-12-13 → `bc3cd9d`）：JSONL 一行一请求、UTC 按日滚动、五类密钥脱敏**先全量脱敏后截断**、写失败计数自愈、头白名单（C12 全集）；红→绿（`422e592` 实测 7 败→`2a87caa`）、覆盖率 **96.8%**、实现 281 insertions；**零核心 diff**（订阅接线归 serve 任务）；审查：一轮 Request changes（major-1 跨界残段/base64 豁免两个泄漏口）→ 处置 `e19f5d5`（修复 + `TestRecord_RedactBeforeTruncate` 回归 + tchar 全集 + 证据数字更正 + gotchas 元规则）→ 复审 **Approve**（探针重放 + 顺序回退变异双向验证闭环） |
 | T1.8 接真实 Claude Code | ✅ done | PR #16 已合并（2026-12-14 → `055dc33`）：真实会话经 serve 无感跑通（GLM/BigModel，7 请求录制，2×200 完整流）；验收 1 TTFT p99 1.76/1.61ms<5ms；验收 2 金样本 4 条入库（TestGoldenSamplesParse 过，人已批准）；验收 3 facts.md 待复核 1 第一半结清 + BigModel 403 非标准信封新事实；OTel 同值比对挂 T2.x；M1 出口四标志全部达成（无感 ✓ 覆盖表+变异抽检 ✓ 金样本 ✓ 开销 ✓） |
 | T1.7b serve 接线 | ✅ done | PR #15 已合并（2026-12-14 → `e3eb75f`）：`seakeep serve` 装配 Proxy + 录制器（默认只听 127.0.0.1:8787、非回环装配期拒绝、上游只来自配置、录制默认关）；core 请求级 hook `OnRequestDone` 每请求恰一次 + 有界响应捕获；红→绿 12 测试、覆盖率 core **92.3%**、实现 385 insertions；root_test.go 移出 serve 已 §8.3 披露；冒烟（真实二进制 + mock 上游）全对；审查 **Approve**（变异 M1/M2 钉住恰一次与回环校验；冒烟含 base64 意外实测）——minor×3 处置后合并（口径段更正/Err 语义注释/doc.go 白名单措辞），nit×3 记录（nit-1 已改，nit-2/3 归 T2.x） |
-| T2.1 遥测底座 | 🔄 in-review | 分支 `t/T2.1-telemetry`（2026-12-14 实现完成，PR #17）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（首响应字节时延，零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / cli 92.1% / core 92.1%，实现 diff +540/−52；会话内实测修复 4 个真缺陷（bus 无锁读字段竞争、丢弃计数与 dispatcher 竞态、http.Get 泄 conn、断言截断 flake）；**挂账兑现 2 件**（T1.6 nit-1 helper 抽 `testing_helpers_test.go` 纯移动 §8.3 披露、T1.7 复审 nit 截断标记按脱敏后长度两方向回归）；验收 1/2/3 测试先行全过，冒烟（真实二进制 + mock：200 流 / 502 两条路径）全对 |
+| T2.1 遥测底座 | 🔄 in-review | 分支 `t/T2.1-telemetry`（2026-12-14 实现完成，PR #17）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（首响应字节时延，零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli **74.7%**（minor-1 更正），实现 diff **+504/−47**（审查者口径，minor-2 更正）；审查处置完毕：critical-1 gate 化重写（调度顺序依赖，CI/本地双红 → `-race -count=30` 0 败 + CI 四门全绿）、major-1 白名单补 prometheus/common + client_model 两行、nit-3 随 critical 消除、nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察；**挂账兑现 2 件**（T1.6 nit-1 helper 抽离、T1.7 复审 nit 截断标记两方向回归）；待复审 |
 
 ## 挂账与待决
 
