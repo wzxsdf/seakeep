@@ -11,7 +11,7 @@
 
 ## 一句话状态
 
-**M2 进行中（1/5）：T2.1 遥测底座 ✅ done（2026-12-15，PR #17 → `4f22fae`）**——有界总线（永不阻塞/丢弃精确）、7 指标 + `/metrics`、slog JSON 日志、core FirstByte、双路口径（录制同步/遥测走总线）；一轮 Request changes（critical-1 gate 化重写 + major-1 白名单 + minor-1/2 数字更正）处置后合并。M1 ✅ 完成待人打 tag `v0.1`。下一步 **T2.2 存储**。原待审状态：——critical-1（DropCounter 测试调度顺序依赖）gate 化重写 `-race -count=30` 0 败 + CI 四门全绿；major-1 白名单补 prometheus/common、client_model；minor-1/2 数字更正（cli 74.7%、实现 +504/−47，gotchas 第四次复犯记录）；nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察。
+**M2 进行中（1/5）：T2.1 遥测底座 ✅ done（2026-12-15，PR #17 → `4f22fae`）**——有界总线（永不阻塞/丢弃精确）、7 指标 + `/metrics`、slog JSON 日志、core FirstByte、双路口径（录制同步/遥测走总线）；一轮 Request changes 处置后合并（critical-1 gate 化重写、major-1 白名单补 2 行、minor-1/2 数字更正入 gotchas）。M1 ✅ 完成待人打 tag `v0.1`。下一步 **T2.2 存储**。
 
 ## 现在该做什么（照着做即可）
 
