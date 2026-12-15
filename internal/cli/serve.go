@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
+	"github.com/wzxsdf/seakeep/internal/hub/store"
 	"github.com/wzxsdf/seakeep/internal/record"
 	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
@@ -39,6 +40,7 @@ type ServeOptions struct {
 	Upstream      string    // 默认 defaultServeUpstream；上游地址只来自配置
 	RecordDir     string    // 空 = 不录制
 	RecordContent bool      // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
+	DataDir       string    // 空 = 不落库（默认）；设置后事件经总线入 SQLite（T2.2）
 	LogLevel      string    // 默认 "info"；非法值装配期显式失败
 	LogOut        io.Writer // 日志输出；nil 取 os.Stderr（测试注入 buffer / io.Discard）
 }
@@ -156,10 +158,29 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	}
 	lg := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: level}))
 
-	// 遥测装配（T2.1）：无论录制与否常开。双路口径见 recordAdapter.done——
-	// 录制同步直取（T1.7 不丢行契约），指标/日志经总线（可丢弃不阻塞）。
+	// 存储（T2.2）：默认关；--data-dir 开启后成为总线的订阅者（可容忍丢弃的
+	// 消费者）。创建必须先于总线——订阅者先就绪，总线才能把投递给它。
+	var dataStore *store.Store
+	if opts.DataDir != "" {
+		// --data-dir 是用户意图：目录不存在就建出来（record-dir 同款，装配层职责）。
+		if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
+			return nil, nil, fmt.Errorf("serve: 创建数据目录 %s: %w", opts.DataDir, err)
+		}
+		var err error
+		dataStore, err = store.New(store.Config{Dir: opts.DataDir})
+		if err != nil {
+			return nil, nil, fmt.Errorf("serve: 打开数据目录 %s: %w", opts.DataDir, err)
+		}
+	}
+
+	// 遥测装配（T2.1/T2.2）：无论录制与否常开。双路口径见 recordAdapter.done——
+	// 录制同步直取（T1.7 不丢行契约），指标/日志/存储经总线（可丢弃不阻塞）。
 	metrics := telemetry.NewMetrics()
-	handlers := append([]telemetry.Handler{metrics.Handle, serveLogHandler(lg)}, extraHandlers...)
+	handlers := []telemetry.Handler{metrics.Handle, serveLogHandler(lg)}
+	if dataStore != nil {
+		handlers = append(handlers, dataStore.Handle)
+	}
+	handlers = append(handlers, extraHandlers...)
 	bus := telemetry.NewBus(telemetry.DefaultBusCapacity, handlers...)
 	bus.SetDropCounter(metrics.DroppedCounter())
 
@@ -172,12 +193,18 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 		// 把用户输入变成可用配置的职责（T1.8 runbook 首跑实测缺陷）。
 		if err := os.MkdirAll(opts.RecordDir, 0o755); err != nil {
 			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
 			return nil, nil, fmt.Errorf("serve: 创建录制目录 %s: %w", opts.RecordDir, err)
 		}
 		var err error
 		rec, err = record.New(record.Config{Dir: opts.RecordDir, Content: opts.RecordContent})
 		if err != nil {
 			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
 			return nil, nil, fmt.Errorf("serve: 打开录制目录 %s: %w", opts.RecordDir, err)
 		}
 		closers = append(closers, rec)
@@ -187,7 +214,12 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	// 响应体捕获只在 content 模式开启：content:off 时录制器不需要正文，
 	// 不为元数据付捕获的内存与拷贝成本（record.Config.Content 同口径）。
 	proxy.CaptureResponse = opts.RecordContent
+	// closer 顺序 rec → bus → store 有讲究：bus 先关（排空投递给 store 队列），
+	// store 后关（排空自己的队列落盘）——反了会在关停时丢尾批。
 	closers = append(closers, bus)
+	if dataStore != nil {
+		closers = append(closers, dataStore)
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metrics.Handler()) // 网关本地应答，不透传上游（验收 2）
@@ -302,6 +334,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.RecordDir, "record-dir", "", "录制 JSONL 目录（缺省不录制）")
 	cmd.Flags().BoolVar(&opts.RecordContent, "record-content", false, "录制请求/响应内容（默认不存内容；内容仍经脱敏）")
 	cmd.Flags().StringVar(&opts.LogLevel, "log-level", "info", "日志级别（debug/info/warn/error；JSON 到 stderr）")
+	cmd.Flags().StringVar(&opts.DataDir, "data-dir", "", "SQLite 数据目录（缺省不落库；元数据入库，正文永不入）")
 	return cmd
 }
 
@@ -325,8 +358,8 @@ func runServe(ctx context.Context, out io.Writer, opts ServeOptions) error {
 	defer stop()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
-	_, _ = fmt.Fprintf(out, "seakeep serve listening on %s -> %s (record-dir=%q content=%v)\n",
-		opts.listen(), opts.upstream(), opts.RecordDir, opts.RecordContent)
+	_, _ = fmt.Fprintf(out, "seakeep serve listening on %s -> %s (record-dir=%q content=%v data-dir=%q)\n",
+		opts.listen(), opts.upstream(), opts.RecordDir, opts.RecordContent, opts.DataDir)
 
 	select {
 	case err := <-serveErr:
