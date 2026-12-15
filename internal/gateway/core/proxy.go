@@ -55,7 +55,8 @@ type RequestInfo struct {
 	ParseErrs         int
 	Truncated         bool
 	DurationMS        int64
-	Err               error // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
+	FirstByte         time.Duration // 首个上游响应体字节的时延；0 = 无响应体字节（上游未达、纯头响应——Read 返回 n>0 至少跨越一次系统调用，真实到达不可能为 0）
+	Err               error         // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -112,6 +113,7 @@ type hookState struct {
 	status    int
 	ct        string
 	respBytes int64
+	firstByte time.Duration // 首个上游响应体字节时延（firstByteReader 写入）
 	respBody  *bytes.Buffer // CaptureResponse 时的有界捕获缓冲
 	respFull  bool
 	events    int
@@ -137,6 +139,7 @@ func (hs *hookState) fire(p *Proxy) {
 		Events:          hs.events,
 		ParseErrs:       hs.parseErrs,
 		Truncated:       hs.truncated,
+		FirstByte:       hs.firstByte,
 		Err:             hs.err,
 	}
 	if hs.respBody != nil {
@@ -190,6 +193,9 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			hs.respBody = &bytes.Buffer{}
 			resp.Body = &captureReader{rc: resp.Body, buf: hs.respBody, limit: p.captureLimit(), full: &hs.respFull}
 		}
+		// FirstByte 记点包在最外层：无论流式（泵读）还是非流式（缓冲拷贝），
+		// 首个 n>0 的 Read 都经过这里。仅 hook 路径有此包装——零 hook 零包装（T1.7b 口径）。
+		resp.Body = &firstByteReader{rc: resp.Body, start: hs.start, dst: &hs.firstByte}
 	}
 
 	if isEventStream(resp.Header.Get("Content-Type")) {
@@ -272,6 +278,32 @@ func (c *captureReader) Read(p []byte) (int, error) {
 func (c *captureReader) Close() error {
 	type closer interface{ Close() error }
 	if cl, ok := c.rc.(closer); ok {
+		return cl.Close()
+	}
+	return nil
+}
+
+// firstByteReader 在首次读到上游响应体字节（n>0）时记点（T2.1：RequestInfo.FirstByte
+// 的来源）。单请求单 goroutine 读取（泵与缓冲拷贝都串行），无同步；dst 只写一次，
+// 与 hookState 同生命周期。
+type firstByteReader struct {
+	rc    io.Reader
+	start time.Time
+	dst   *time.Duration
+}
+
+func (f *firstByteReader) Read(p []byte) (int, error) {
+	n, err := f.rc.Read(p)
+	if n > 0 && *f.dst == 0 {
+		*f.dst = time.Since(f.start)
+	}
+	return n, err
+}
+
+// Close 委托给底层读源（同 captureReader.Close：单一关闭点仍是 ServeHTTP 的 defer）。
+func (f *firstByteReader) Close() error {
+	type closer interface{ Close() error }
+	if cl, ok := f.rc.(closer); ok {
 		return cl.Close()
 	}
 	return nil

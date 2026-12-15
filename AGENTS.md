@@ -80,6 +80,8 @@ go test -tags=live ./...          # 需要真实上游的测试，默认不运�
 | `go.opentelemetry.io/otel` 及其 SDK | 自身 trace；往返测试 | Apache-2.0 |
 | `google.golang.org/grpc` | OTLP gRPC（可选） | Apache-2.0 |
 | `github.com/prometheus/client_golang` | 指标 | Apache-2.0 |
+| `github.com/prometheus/common` | 指标文本格式（expfmt）与校验方案；client_golang 伴生依赖，测试用其标准 TextParser | Apache-2.0 |
+| `github.com/prometheus/client_model` | Prometheus 指标数据模型（dto）；测试断言指标族/标签用 | Apache-2.0 |
 | `github.com/modelcontextprotocol/go-sdk` | MCP Server 与客户端 | 自定义文本——**T5.5 之前必须阅读其 LICENSE 并把结论写进本表** |
 | `github.com/anthropics/anthropic-sdk-go/v2` | 仅 `internal/agent` 使用 | Apache-2.0 |
 | `github.com/uber-go/goleak` | 测试 | MIT |

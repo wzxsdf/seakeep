@@ -158,11 +158,14 @@ func (r *Recorder) Record(rec RequestRecord) {
 			limit = DefaultContentLimit
 		}
 		cl = &contentLine{}
-		cl.RequestBody, cl.RequestEncoding = encodeBody(rec.Content.RequestBody, limit)
-		cl.ResponseBody, cl.ResponseEncoding = encodeBody(rec.Content.ResponseBody, limit)
-		// 截断按单个 body 判定；任一超限即整行标记（口径 2）
-		cl.Truncated = int64(len(rec.Content.RequestBody)) > limit ||
-			int64(len(rec.Content.ResponseBody)) > limit
+		var reqTrunc, respTrunc bool
+		cl.RequestBody, cl.RequestEncoding, reqTrunc = encodeBody(rec.Content.RequestBody, limit)
+		cl.ResponseBody, cl.ResponseEncoding, respTrunc = encodeBody(rec.Content.ResponseBody, limit)
+		// 截断按单个 body 判定（口径 2）；判定对象 = **脱敏后**长度（T2.1 挂账兑现，
+		// T1.7 复审 nit）：encodeBody 先脱敏后截断，判定必须与实际截断对象一致——
+		// 短密钥→长占位符会膨胀（原始未超限但脱敏后切了尾），长凭证→短占位符会收缩
+		//（原始超限但一字未切），按原始长度判定两种都错。
+		cl.Truncated = reqTrunc || respTrunc
 	}
 	rec.Content = nil // 输入形态不落盘
 
@@ -182,20 +185,22 @@ func (r *Recorder) Record(rec RequestRecord) {
 	}
 }
 
-// encodeBody 脱敏（全量 Redact）→ 截断（limit）→ 编码。顺序不可换（审查 major-1，
-// 不可协商项 6）：截断在先会让跨界密钥以残段落盘（残段不足规则长度下限，正则
-// 不命中），且 base64 路径会整体跳过脱敏；先脱敏后，截断只会切坏 [REDACTED:…]
-// 占位符，无害。「内存上界」不构成先截断的理由——完整 body 本就驻留在调用方给的
-// ContentRecord 里（TestRecord_RedactBeforeTruncate 钉住顺序）。
-func encodeBody(b []byte, limit int64) (s, enc string) {
+// encodeBody 脱敏（全量 Redact）→ 截断（limit）→ 编码；truncated 按脱敏后长度
+// 判定（T2.1 挂账兑现）。顺序不可换（审查 major-1，不可协商项 6）：截断在先会让
+// 跨界密钥以残段落盘（残段不足规则长度下限，正则不命中），且 base64 路径会整体
+// 跳过脱敏；先脱敏后，截断只会切坏 [REDACTED:…] 占位符，无害。「内存上界」不构成
+// 先截断的理由——完整 body 本就驻留在调用方给的 ContentRecord 里
+// （TestRecord_RedactBeforeTruncate 钉住顺序）。
+func encodeBody(b []byte, limit int64) (s, enc string, truncated bool) {
 	b = Redact(b)
-	if int64(len(b)) > limit {
+	truncated = int64(len(b)) > limit
+	if truncated {
 		b = b[:limit]
 	}
 	if utf8.Valid(b) {
-		return string(b), "utf8"
+		return string(b), "utf8", truncated
 	}
-	return base64.StdEncoding.EncodeToString(b), "base64"
+	return base64.StdEncoding.EncodeToString(b), "base64", truncated
 }
 
 // Dropped 返回因写失败而丢弃的行数。

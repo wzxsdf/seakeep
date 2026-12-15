@@ -1,12 +1,23 @@
 // Package telemetry 是遥测总线：连接 gateway 与 hub 的唯一中介（ADR-0008）。
 //
-// 职责：进程内有界事件总线（满了丢弃并计数，绝不阻塞请求——AGENTS.md
-// 不可协商项 3）；Prometheus 指标（/metrics：requests_total、
-// request_duration_ms、ttft_ms、attempts、stream_truncated_total、
-// tokens_total、bus_dropped_total）；slog JSON 结构化日志。
+// 职责（T2.1 落地）：
+//   - Bus：进程内有界事件总线。Publish 永不阻塞、满则丢弃并计数（AGENTS.md
+//     不可协商项 3「遥测不影响请求」——验收 1 的语义根）；单 dispatcher goroutine
+//     顺序扇出，订阅者契约是**必须快速返回**（慢订阅者拖住全局并造成丢弃；
+//     每订阅者独立队列有实证需要时再议，见 T2.1 任务包非目标）。
+//   - Metrics：七个 seakeep_* 指标 + /metrics 处理器（Prometheus 文本格式）。
+//     基数纪律（验收 3，metrics.go 是全仓库唯一写标签的地方）：标签只取有限
+//     集合——状态码 × 是否流式、token kind；模型名/路径/头值等高基数字段
+//     进 Event（日志与 T2.2 存储按行存取），绝不进指标标签。
+//   - Event：请求收尾的元数据事件（设计 §5 统一事件模型首批落地）。**没有正文
+//     字段**——总线内存必须有界（正文可达 32 MiB/条），且「默认不存内容」
+//     （不可协商项 4）的防线不因遥测松动。
+//
+// 双路口径（serve 装配层实现，T2.1 拍板）：需要正文的消费者（录制器）同步直取
+// （serve 的 recordAdapter，保 T1.7「不丢行」契约），可容忍丢弃的消费者（指标、
+// 日志、T2.2 存储）经总线。这是「有界总线」与「正文不出核心快照」两条约束的
+// 唯一相容解，记入此处作为包级契约。
 //
 // 边界：gateway 与 hub 都只 import 本包，彼此互不 import（AGENTS.md 依赖方向）；
-// 指标标签禁止放入提示词、密钥、任意高基数字段（基数爆炸）。
-//
-// 计划任务：T2.1。
+// 本包不 import gateway——Event 是自足的扁平结构，映射在 serve 装配层完成。
 package telemetry

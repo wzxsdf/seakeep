@@ -5,18 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
 	"github.com/wzxsdf/seakeep/internal/record"
+	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
 
 // serve 的默认值（T1.7b 计划口径，人已拍板）：
@@ -32,10 +35,12 @@ const (
 // ServeOptions 是 serve 的装配参数（flag → opts → assembleServe → runServe）。
 // 全部有默认值：零值即「默认只听本机 8787、上游官方 API、不录制」。
 type ServeOptions struct {
-	Listen        string // 默认 defaultServeListen；只允许回环
-	Upstream      string // 默认 defaultServeUpstream；上游地址只来自配置
-	RecordDir     string // 空 = 不录制
-	RecordContent bool   // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
+	Listen        string    // 默认 defaultServeListen；只允许回环
+	Upstream      string    // 默认 defaultServeUpstream；上游地址只来自配置
+	RecordDir     string    // 空 = 不录制
+	RecordContent bool      // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
+	LogLevel      string    // 默认 "info"；非法值装配期显式失败
+	LogOut        io.Writer // 日志输出；nil 取 os.Stderr（测试注入 buffer / io.Discard）
 }
 
 func (o ServeOptions) listen() string {
@@ -52,6 +57,18 @@ func (o ServeOptions) upstream() string {
 	return o.Upstream
 }
 
+// parseLogLevel 解析 --log-level（slog 级别名）；空取 info。
+func parseLogLevel(s string) (slog.Level, error) {
+	if s == "" {
+		return slog.LevelInfo, nil
+	}
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(s)); err != nil {
+		return 0, fmt.Errorf("serve: --log-level %q 不是合法级别（debug/info/warn/error）: %w", s, err)
+	}
+	return l, nil
+}
+
 // isLoopbackListen 判断监听地址是否回环。host 为字面 "localhost" 或回环 IP 才放行；
 // 域名一律拒绝且不做 DNS 解析（装配期同步校验 + 单元测试不联网）。
 func isLoopbackListen(addr string) bool {
@@ -66,15 +83,59 @@ func isLoopbackListen(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// nopCloser 是「不录制」装配形态的资源回收函数。
-type nopCloser struct{}
+// multiCloser 依次关闭资源（录制文件 → 总线）：总线 Close 会排空队列，
+// 必须在录制器之后关（录制不走总线，但顺序表达依赖方向：先落盘后停遥测）。
+type multiCloser []io.Closer
 
-func (nopCloser) Close() error { return nil }
+func (mc multiCloser) Close() error {
+	var firstErr error
+	for _, c := range mc {
+		if err := c.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
 
-// assembleServe 装配 serve 的 HTTP 处理链：Proxy（+ 请求级 hook）与录制器。
-// listen 在装配期即校验回环——非法地址启动期显式失败，而不是绑定时才发现。
-// 返回 handler 与资源回收函数（关闭录制文件）。
-func assembleServe(opts ServeOptions) (http.Handler, io.Closer, error) {
+// serveLogHandler 返回总线订阅者：每请求一行 slog JSON（02 §T2.1「slog JSON 日志，
+// 请求 ID 贯穿」）。上游失败（Err 非空或 5xx）升为 Warn——错误在日志里一眼可见。
+func serveLogHandler(lg *slog.Logger) telemetry.Handler {
+	return func(e telemetry.Event) {
+		if e.Kind != telemetry.KindRequestDone {
+			return
+		}
+		attrs := []any{
+			"req_id", e.ReqID,
+			"method", e.Method,
+			"path", e.Path,
+			"status", e.Status,
+			"stream", e.Stream,
+			"model", e.Model,
+			"duration_ms", e.DurationMS,
+			"ttft_ms", float64(e.FirstByte) / float64(time.Millisecond),
+			"resp_bytes", e.RespBytes,
+			"events", e.Events,
+			"truncated", e.Truncated,
+		}
+		if e.RawQuery != "" {
+			attrs = append(attrs, "query", e.RawQuery)
+		}
+		if e.Err != "" {
+			attrs = append(attrs, "err", e.Err)
+		}
+		if e.Err != "" || e.Status >= 500 {
+			lg.Warn("request_done", attrs...)
+			return
+		}
+		lg.Info("request_done", attrs...)
+	}
+}
+
+// assembleServe 装配 serve 的 HTTP 处理链：遥测（总线 + 指标 + 日志，T2.1 起常开）、
+// Proxy（+ 请求级 hook）与录制器。listen 在装配期即校验回环——非法地址启动期显式
+// 失败，而不是绑定时才发现。extraHandlers 追加总线订阅者（测试注入慢消费者用；
+// 生产路径不传）。返回 mux（/metrics 本地 + / 转发）与资源回收函数。
+func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.Handler, io.Closer, error) {
 	if !isLoopbackListen(opts.listen()) {
 		return nil, nil, fmt.Errorf("serve: listen %s 不是回环地址——serve 默认只听本机（AGENTS 不可协商项 5），对外暴露请经反向代理", opts.listen())
 	}
@@ -85,34 +146,69 @@ func assembleServe(opts ServeOptions) (http.Handler, io.Closer, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, nil, fmt.Errorf("serve: upstream %q 只支持 http/https", opts.upstream())
 	}
+	level, err := parseLogLevel(opts.LogLevel)
+	if err != nil {
+		return nil, nil, err
+	}
+	logOut := opts.LogOut
+	if logOut == nil {
+		logOut = os.Stderr
+	}
+	lg := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: level}))
+
+	// 遥测装配（T2.1）：无论录制与否常开。双路口径见 recordAdapter.done——
+	// 录制同步直取（T1.7 不丢行契约），指标/日志经总线（可丢弃不阻塞）。
+	metrics := telemetry.NewMetrics()
+	handlers := append([]telemetry.Handler{metrics.Handle, serveLogHandler(lg)}, extraHandlers...)
+	bus := telemetry.NewBus(telemetry.DefaultBusCapacity, handlers...)
+	bus.SetDropCounter(metrics.DroppedCounter())
+
 	proxy := core.NewProxy(u)
-	var closer io.Closer = nopCloser{}
+	var rec *record.Recorder
+	var closers multiCloser
 	if opts.RecordDir != "" {
 		// --record-dir 是用户意图：目录不存在就建出来（含多级）。record.New 保持
 		// T1.7 的「目录必须可用否则显式报错」语义不放宽——创建动作属于装配层
 		// 把用户输入变成可用配置的职责（T1.8 runbook 首跑实测缺陷）。
 		if err := os.MkdirAll(opts.RecordDir, 0o755); err != nil {
+			_ = bus.Close()
 			return nil, nil, fmt.Errorf("serve: 创建录制目录 %s: %w", opts.RecordDir, err)
 		}
-		rec, err := record.New(record.Config{Dir: opts.RecordDir, Content: opts.RecordContent})
+		var err error
+		rec, err = record.New(record.Config{Dir: opts.RecordDir, Content: opts.RecordContent})
 		if err != nil {
+			_ = bus.Close()
 			return nil, nil, fmt.Errorf("serve: 打开录制目录 %s: %w", opts.RecordDir, err)
 		}
-		proxy.OnRequestDone = (&recordAdapter{rec: rec, content: opts.RecordContent}).done
-		// 响应体捕获只在 content 模式开启：content:off 时录制器不需要正文，
-		// 不为元数据付捕获的内存与拷贝成本（record.Config.Content 同口径）。
-		proxy.CaptureResponse = opts.RecordContent
-		closer = rec
+		closers = append(closers, rec)
 	}
-	return proxy, closer, nil
+	adapter := &recordAdapter{rec: rec, content: opts.RecordContent, bus: bus}
+	proxy.OnRequestDone = adapter.done
+	// 响应体捕获只在 content 模式开启：content:off 时录制器不需要正文，
+	// 不为元数据付捕获的内存与拷贝成本（record.Config.Content 同口径）。
+	proxy.CaptureResponse = opts.RecordContent
+	closers = append(closers, bus)
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler()) // 网关本地应答，不透传上游（验收 2）
+	mux.Handle("/", proxy)
+	return mux, closers, nil
 }
 
-// recordAdapter 把 core.RequestInfo 映射进 record.RequestRecord（格式契约见
-// internal/record/doc.go）。头只按白名单抽取（C12 全集 + prompt-id）——鉴权头
-// 在结构上进不了 RequestRecord，密钥不落地（不可协商项 6）由映射面保证。
+// recordAdapter 是请求级 hook 的装配适配：同步录制 + 异步遥测（双路口径）。
+//   - 录制（rec 非 nil 时）**同步直取**：T1.7 契约「不丢行」——总线必须元数据有界，
+//     正文进不了总线，录制要正文只能在此同步拿（写失败仍丢弃计数自愈）；
+//   - 遥测经**总线**发布（永不阻塞、满则丢弃计 bus_dropped_total）：指标与日志是
+//     可容忍丢弃的旁路（AGENTS 不可协商项 3），正文不进 Event（内存上界 + 默认
+//     不存内容防线，telemetry.Event 注释同口径）。
+//
+// 头只按白名单抽取（C12 全集 + prompt-id）——鉴权头在结构上进不了 RequestRecord
+// 与 Event，密钥不落地（不可协商项 6）由映射面保证。
 type recordAdapter struct {
-	rec     *record.Recorder
+	rec     *record.Recorder // nil = 不录制（Record 对 nil 安全）
 	content bool
+	bus     *telemetry.Bus
+	seq     atomic.Uint64 // 进程内请求序号：日志与 T2.2 存储的关联键（上游 request-id 归 T2.4）
 }
 
 var serveHeaderWhitelist = map[string]func(string, *record.RequestRecord){
@@ -125,9 +221,34 @@ var serveHeaderWhitelist = map[string]func(string, *record.RequestRecord){
 	"Traceparent":                   func(v string, rr *record.RequestRecord) { rr.Traceparent = v },
 }
 
-// done 是 Proxy.OnRequestDone 的录制适配。T1.8 的取证依赖此处的字段映射——
-// 新增头/字段时同步本函数与 doc.go 的字段表。
+// done 是 Proxy.OnRequestDone 的适配：每请求恰一次。先发总线（廉价异步），再同步
+// 录制（可能落盘）。时间盖戳用 time.Now——与 core hookState 同源（testutil 迁移挂账 T3.1）。
 func (a *recordAdapter) done(info core.RequestInfo) {
+	reqID := a.seq.Add(1)
+	a.bus.Publish(telemetry.Event{
+		Kind:            telemetry.KindRequestDone,
+		Time:            time.Now(),
+		ReqID:           reqID,
+		Method:          info.Method,
+		Path:            info.Path,
+		RawQuery:        info.RawQuery,
+		Model:           info.Meta.Model,
+		Stream:          info.Meta.Stream,
+		Status:          info.Status,
+		ReqBytes:        int64(len(info.RequestBody)),
+		RespBytes:       info.RespBytes,
+		RespContentType: info.RespContentType,
+		EstInputTokens:  info.Meta.EstInputTokens,
+		Events:          info.Events,
+		ParseErrs:       info.ParseErrs,
+		Truncated:       info.Truncated,
+		DurationMS:      info.DurationMS,
+		FirstByte:       info.FirstByte,
+		Err:             errSummary(info.Err),
+	})
+	if a.rec == nil {
+		return
+	}
 	rr := record.RequestRecord{
 		Method:          info.Method,
 		Path:            info.Path,
@@ -157,6 +278,15 @@ func (a *recordAdapter) done(info core.RequestInfo) {
 	a.rec.Record(rr)
 }
 
+// errSummary 把网关侧错误压成日志/事件用的字符串摘要（网关自身生成的消息，
+// 不含密钥——writeGatewayError 的消息面即边界）。
+func errSummary(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // newServeCmd 构造 serve 子命令：网关主入口（遥测中枢随 T2.x 接入同一命令）。
 func newServeCmd() *cobra.Command {
 	var opts ServeOptions
@@ -171,6 +301,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Upstream, "upstream", defaultServeUpstream, "上游 API 基址（只来自配置；凭据由客户端自带）")
 	cmd.Flags().StringVar(&opts.RecordDir, "record-dir", "", "录制 JSONL 目录（缺省不录制）")
 	cmd.Flags().BoolVar(&opts.RecordContent, "record-content", false, "录制请求/响应内容（默认不存内容；内容仍经脱敏）")
+	cmd.Flags().StringVar(&opts.LogLevel, "log-level", "info", "日志级别（debug/info/warn/error；JSON 到 stderr）")
 	return cmd
 }
 

@@ -419,3 +419,69 @@ func TestNew_BadDirReturnsError(t *testing.T) {
 		t.Fatal("目录路径不可用（父级是文件）应返回错误")
 	}
 }
+
+// TestRecord_TruncationFlagByRedactedLength（T2.1 挂账兑现：T1.7 复审 nit）：
+// truncated 标记必须按**脱敏后**长度判定——判定对象与实际截断对象一致。
+// 膨胀方向：短 Bearer 凭证替换为长占位符，原始 ≤ limit 但脱敏后 > limit——旧行为
+// 标记 false 而尾部实际被切；收缩方向：长 Bearer 凭证被压成短占位符，原始 > limit
+// 但脱敏后 ≤ limit——旧行为标记 true 而实际一字未切。
+func TestRecord_TruncationFlagByRedactedLength(t *testing.T) {
+	readFlag := func(t *testing.T, dir string) (bool, string) {
+		t.Helper()
+		raw := singleFile(t, dir)
+		var got struct {
+			Content struct {
+				RequestBody string `json:"request_body"`
+				Truncated   bool   `json:"truncated"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &got); err != nil {
+			t.Fatalf("读回 JSONL: %v\n%s", err, raw)
+		}
+		return got.Content.Truncated, got.Content.RequestBody
+	}
+
+	t.Run("膨胀：脱敏后超限必须标记", func(t *testing.T) {
+		dir := t.TempDir()
+		rec, err := New(Config{Dir: dir, Content: true, ContentLimit: 50})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		// 4 个短 Bearer（每个 10 字节 → 26 字节占位符）：原始 43 ≤ 50，脱敏后 107 > 50
+		body := []byte("Bearer abc Bearer abc Bearer abc Bearer abc")
+		if len(body) > 50 {
+			t.Fatalf("构造失效：原始应 ≤ 50, got %d", len(body))
+		}
+		rec.Record(RequestRecord{Content: &ContentRecord{RequestBody: body}})
+		if err := rec.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		flag, stored := readFlag(t, dir)
+		if !flag {
+			t.Fatalf("脱敏后超限必须标记 truncated（旧行为漏标）: stored=%d 字节", len(stored))
+		}
+		if len(stored) != 50 {
+			t.Fatalf("落盘应为截断后的 50 字节, got %d", len(stored))
+		}
+	})
+	t.Run("收缩：脱敏后未超限不得误标", func(t *testing.T) {
+		dir := t.TempDir()
+		rec, err := New(Config{Dir: dir, Content: true, ContentLimit: 30})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		// 长 Bearer token（7+100=107 字节 → 26 字节占位符）：原始 107 > 30，脱敏后 26 ≤ 30
+		body := []byte("Bearer " + strings.Repeat("x", 100))
+		rec.Record(RequestRecord{Content: &ContentRecord{RequestBody: body}})
+		if err := rec.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		flag, stored := readFlag(t, dir)
+		if flag {
+			t.Fatalf("脱敏后未超限不得标记 truncated（旧行为误标）: stored=%q", stored)
+		}
+		if stored != "[REDACTED:bearer-token]" {
+			t.Fatalf("占位符应完整落盘, got %q", stored)
+		}
+	})
+}

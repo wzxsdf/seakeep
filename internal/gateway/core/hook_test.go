@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // hookCollect 装配 OnRequestDone 收集器（并发安全），返回取走全部结果的函数。
@@ -249,4 +250,102 @@ func TestHook_CaptureResponseLimit(t *testing.T) {
 	if !i.RespBodyTruncated {
 		t.Error("达到捕获上限必须置 RespBodyTruncated")
 	}
+}
+
+// ---- T2.1：FirstByte（上游首响应体字节时延）----
+
+// TestHook_FirstByte_StreamDelayed：上游在首字节前延迟 80ms——FirstByte 必须反映
+// 这段等待（量级断言取 60ms 下界，机器慢不至于误报），且不大于收尾总时长。
+func TestHook_FirstByte_StreamDelayed(t *testing.T) {
+	done := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		defer close(done)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		time.Sleep(80 * time.Millisecond) // 首字节前的真实等待：FirstByte 的测量对象
+		fl, _ := w.(http.Flusher)
+		_, _ = w.Write(sseFrame("message_start", `{}`))
+		fl.Flush()
+		_, _ = w.Write(sseFrame("message_stop", `{}`))
+		fl.Flush()
+	}))
+	defer up.Close()
+	proxyTS, p, _, _ := startPumpProxy(t, mustURL(t, up.URL))
+	get := hookCollect(t, p)
+
+	_ = readAllViaProxy(t, proxyTS.URL)
+	<-done
+
+	infos := get()
+	if len(infos) != 1 {
+		t.Fatalf("OnRequestDone 次数 = %d, want 1", len(infos))
+	}
+	i := infos[0]
+	if i.FirstByte <= 0 {
+		t.Fatalf("流式响应 FirstByte = %v，必须 > 0（有响应体字节）", i.FirstByte)
+	}
+	if i.FirstByte < 60*time.Millisecond {
+		t.Errorf("FirstByte = %v，应反映首字节前 ~80ms 延迟（下界 60ms）", i.FirstByte)
+	}
+	// +1ms：DurationMS 是 Milliseconds() 向下截断（81.4796ms→81），FirstByte 是
+	// 未截断的 Duration——同一时钟两次取样，截断余量必须留给比较（-count=10 实测flake）
+	if i.FirstByte > time.Duration(i.DurationMS+1)*time.Millisecond {
+		t.Errorf("FirstByte(%v) 不得大于总时长(%dms+截断余量)", i.FirstByte, i.DurationMS)
+	}
+}
+
+// TestHook_FirstByte_ZeroCases：无响应体字节的三种形态 FirstByte 必须为 0——
+// 上游不可达、200 空体（T1.8 实测 BigModel HEAD /api/hello 的形态）、非流式有体为对照 >0。
+func TestHook_FirstByte_ZeroCases(t *testing.T) {
+	t.Run("上游不可达", func(t *testing.T) {
+		dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		deadURL := dead.URL
+		dead.Close()
+		proxyTS, p := startProxy(t, mustURL(t, deadURL))
+		get := hookCollect(t, p)
+		resp, err := http.Post(proxyTS.URL+"/v1/messages", "application/json",
+			strings.NewReader(matrixBody))
+		if err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", resp.StatusCode)
+		}
+		_ = resp.Body.Close()
+		if i := get()[0]; i.FirstByte != 0 {
+			t.Errorf("不可达 FirstByte = %v, want 0", i.FirstByte)
+		}
+	})
+	t.Run("200空体", func(t *testing.T) {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK) // 只有头，无体
+		}))
+		defer up.Close()
+		proxyTS, p := startProxy(t, mustURL(t, up.URL))
+		get := hookCollect(t, p)
+		resp, err := http.Post(proxyTS.URL+"/v1/messages", "application/json",
+			strings.NewReader(matrixBody))
+		if err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+		_ = resp.Body.Close()
+		if i := get()[0]; i.FirstByte != 0 {
+			t.Errorf("空体 FirstByte = %v, want 0", i.FirstByte)
+		}
+	})
+	t.Run("非流式有体对照", func(t *testing.T) {
+		up, _ := newCaptureUpstream(t)
+		proxyTS, p := startProxy(t, mustURL(t, up.URL))
+		get := hookCollect(t, p)
+		resp, err := http.Post(proxyTS.URL+"/v1/messages", "application/json",
+			strings.NewReader(matrixBody))
+		if err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+		_ = resp.Body.Close()
+		if i := get()[0]; i.FirstByte <= 0 {
+			t.Errorf("有体非流式 FirstByte = %v, want > 0", i.FirstByte)
+		}
+	})
 }

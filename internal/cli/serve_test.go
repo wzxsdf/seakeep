@@ -11,7 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+
+	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
 
 // serveSentinelBody 是录制验证的请求体：含哨兵字符串（T1.7 验收 1 同款手法）。
@@ -366,5 +374,261 @@ func TestServe_RunServeShutdownOnContextCancel(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "listening on") {
 		t.Fatalf("缺少监听提示行: %q", out.String())
+	}
+}
+
+// ---- T2.1：遥测接线（/metrics、总线、日志）----
+
+// serveStreamUpstream 起一个发完整 SSE 流（message_start → delta → message_stop）的上游。
+func serveStreamUpstream(t *testing.T) *httptest.Server {
+	t.Helper()
+	frames := [][]byte{
+		sseServeFrame("message_start", `{"message":{"id":"msg_t21"}}`),
+		sseServeFrame("content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"hi"}}`),
+		sseServeFrame("message_stop", `{}`),
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		for _, f := range frames {
+			_, _ = w.Write(f)
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// fetchMetrics GET /metrics 并用官方 TextParser 全量解析（验收 2 在装配层的落点）。
+func fetchMetrics(t *testing.T, tsURL string) map[string]*dto.MetricFamily {
+	t.Helper()
+	resp, err := http.Get(tsURL + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics 状态码 = %d", resp.StatusCode)
+	}
+	p := expfmt.NewTextParser(model.UTF8Validation)
+	fams, err := p.TextToMetricFamilies(resp.Body)
+	if err != nil {
+		t.Fatalf("TextParser 解析失败（验收 2）: %v", err)
+	}
+	return fams
+}
+
+// serveWaitUntil 轮询 cond 直至成立或截止（手册 §6.3：轮询 + 截止时间，禁 sleep 断言）。
+func serveWaitUntil(cond func() bool) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return cond()
+}
+
+// TestServe_MetricsEndpoint：真实流式请求经装配的 serve 后，/metrics 出现
+// requests_total{code="200",stream="true"}=1、attempts=1、tokens_total{input_est}>0、
+// ttft 直方图 count=1（上游有响应体）。
+func TestServe_MetricsEndpoint(t *testing.T) {
+	up := serveStreamUpstream(t)
+	h, closer, err := assembleServe(ServeOptions{
+		Listen: "127.0.0.1:8787", Upstream: up.URL})
+	if err != nil {
+		t.Fatalf("assembleServe: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer func() { ts.Close(); _ = closer.Close() }()
+
+	resp, err := http.Post(ts.URL+"/v1/messages", "application/json",
+		strings.NewReader(serveSentinelBody))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if !serveWaitUntil(func() bool {
+		fams := fetchMetrics(t, ts.URL)
+		f, ok := fams["seakeep_requests_total"]
+		return ok && len(f.Metric) == 1
+	}) {
+		t.Fatal("请求收尾后 requests_total 未出现（事件未进总线？）")
+	}
+
+	fams := fetchMetrics(t, ts.URL)
+	req := fams["seakeep_requests_total"]
+	var code, stream string
+	for _, l := range req.Metric[0].Label {
+		switch l.GetName() {
+		case "code":
+			code = l.GetValue()
+		case "stream":
+			stream = l.GetValue()
+		}
+	}
+	if code != "200" || stream != "true" {
+		t.Fatalf("requests_total 标签 code=%q stream=%q，期望 200/true", code, stream)
+	}
+	if got := req.Metric[0].Counter.GetValue(); got != 1 {
+		t.Fatalf("requests_total = %v, want 1", got)
+	}
+	if got := fams["seakeep_attempts"].Metric[0].Counter.GetValue(); got != 1 {
+		t.Fatalf("attempts = %v, want 1", got)
+	}
+	tokSum := 0.0
+	for _, mm := range fams["seakeep_tokens_total"].Metric {
+		tokSum += mm.Counter.GetValue()
+	}
+	if tokSum <= 0 {
+		t.Fatalf("tokens_total(input_est) = %v，应为正（ParseRequest 估算）", tokSum)
+	}
+	if c := fams["seakeep_ttft_ms"].Metric[0].Histogram.GetSampleCount(); c != 1 {
+		t.Fatalf("ttft count = %d, want 1（上游有响应体）", c)
+	}
+}
+
+// TestServe_MetricsNotForwardedToUpstream：/metrics 由网关本地应答，不透传上游
+// （上游收不到该路径的任何请求——Anthropic API 无此路径，占用无冲突）。
+func TestServe_MetricsNotForwardedToUpstream(t *testing.T) {
+	var upstreamSawMetrics bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			upstreamSawMetrics = true
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	h, closer, err := assembleServe(ServeOptions{Listen: "127.0.0.1:8787", Upstream: up.URL})
+	if err != nil {
+		t.Fatalf("assembleServe: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer func() { ts.Close(); _ = closer.Close() }()
+
+	resp, err := http.Get(ts.URL + "/metrics") // 本地应答
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close() // 响应体必须关闭：不关则 persistConn 泄漏（goleak 实测）
+	if upstreamSawMetrics {
+		t.Fatal("/metrics 被透传到了上游（应网关本地截留）")
+	}
+}
+
+// TestServe_BlockedConsumerDoesNotStallRequests：验收 1 的装配层落地——注入一个
+// 永久阻塞的总线订阅者，5 个请求必须照常完成（请求路径只碰 Publish，永不阻塞）。
+// 阻塞比「1 秒」更强：gate 在断言完成前永不放行。
+func TestServe_BlockedConsumerDoesNotStallRequests(t *testing.T) {
+	up := serveStreamUpstream(t)
+	gate := make(chan struct{})
+	var seen atomic.Int64
+	h, closer, err := assembleServe(ServeOptions{Listen: "127.0.0.1:8787", Upstream: up.URL},
+		func(telemetry.Event) {
+			seen.Add(1)
+			<-gate
+		})
+	if err != nil {
+		t.Fatalf("assembleServe: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	const n = 5
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		resp, err := http.Post(ts.URL+"/v1/messages", "application/json",
+			strings.NewReader(serveSentinelBody))
+		if err != nil {
+			t.Fatalf("Post #%d: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Post #%d status = %d, want 200", i, resp.StatusCode)
+		}
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("%d 个请求总耗时 %v——阻塞订阅者影响了请求路径（验收 1 失败）", n, elapsed)
+	}
+	close(gate) // 放行，让订阅者排空再关总线（goleak 干净）
+	if !serveWaitUntil(func() bool { return seen.Load() >= n }) {
+		t.Fatalf("放行后订阅者应见到 >=%d 个事件，实际 %d", n, seen.Load())
+	}
+	_ = closer.Close()
+}
+
+// TestServe_RequestDoneLogLine：每请求一行 slog JSON（stderr 注入到 buffer 断言），
+// 请求 ID 与关键元数据在行内。
+func TestServe_RequestDoneLogLine(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	buf := &bytes.Buffer{}
+	h, closer, err := assembleServe(ServeOptions{
+		Listen: "127.0.0.1:8787", Upstream: up.URL, LogLevel: "info", LogOut: buf})
+	if err != nil {
+		t.Fatalf("assembleServe: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	resp, err := http.Post(ts.URL+"/v1/messages?beta=true", "application/json",
+		strings.NewReader(serveSentinelBody))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	ts.Close()
+	if err := closer.Close(); err != nil {
+		t.Fatalf("closer: %v", err)
+	}
+
+	line := strings.TrimSpace(buf.String())
+	if line == "" {
+		t.Fatal("没有日志输出")
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		t.Fatalf("日志不是合法 JSON: %v\n%s", err, line)
+	}
+	if rec["msg"] != "request_done" {
+		t.Fatalf("msg = %v, want request_done", rec["msg"])
+	}
+	for _, key := range []string{"req_id", "method", "path", "status", "duration_ms", "ttft_ms", "model"} {
+		if _, ok := rec[key]; !ok {
+			t.Errorf("日志缺字段 %q: %v", key, rec)
+		}
+	}
+}
+
+// TestServe_LogLevelFlagAndValidation：--log-level flag 存在且默认 info；
+// 非法级别装配期显式失败。
+func TestServe_LogLevelFlagAndValidation(t *testing.T) {
+	root := NewRoot()
+	serve, _, err := root.Find([]string{"serve"})
+	if err != nil {
+		t.Fatalf("找不到 serve 子命令: %v", err)
+	}
+	f := serve.Flags().Lookup("log-level")
+	if f == nil {
+		t.Fatal("缺 flag --log-level")
+	}
+	if f.DefValue != "info" {
+		t.Fatalf("--log-level 默认 = %q, want info", f.DefValue)
+	}
+	if _, _, err := assembleServe(ServeOptions{
+		Listen: "127.0.0.1:8787", Upstream: "http://127.0.0.1:1", LogLevel: "loud"}); err == nil {
+		t.Fatal("非法 log-level 应装配期报错")
 	}
 }
