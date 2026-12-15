@@ -1,0 +1,376 @@
+package store
+
+// T2.2 的核心测试：单写者批量（尺寸/时间两触发条件）、有界队列丢弃精确计数、
+// Close 排空零丢失、强杀恢复（WAL）、双开清晰报错（验收 3）、保留期清理、
+// 10 万条基准（验收 1，SEAKEEP_STOREBENCH=1 门控）。
+// 同步一律「gate channel / 轮询 + 截止时间」（手册 §6.3），禁 sleep 后断言。
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.uber.org/goleak"
+
+	"github.com/wzxsdf/seakeep/internal/telemetry"
+)
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+// waitUntil 轮询 cond 直至成立或截止。
+func waitUntil(cond func() bool) bool {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return cond()
+}
+
+// testStore 以默认参数起一个 Store（Dir 必填；覆盖项经 override 修改）。
+func testStore(t *testing.T, dir string, override func(*Config)) *Store {
+	t.Helper()
+	cfg := Config{Dir: dir, Now: time.Now}
+	if override != nil {
+		override(&cfg)
+	}
+	st, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// openDB 只读打开库文件数行数（测试断言用，与 Store 的写连接分开）。
+func openDB(t *testing.T, dir string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "seakeep.db")+"?_pragma=query_only(1)")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func rowCount(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&n); err != nil {
+		t.Fatalf("COUNT: %v", err)
+	}
+	return n
+}
+
+func ev(n int) telemetry.Event {
+	return telemetry.Event{
+		Kind: telemetry.KindRequestDone, Time: time.Unix(1700000000, int64(n)),
+		ReqID: uint64(n), Method: "POST", Path: "/v1/messages", Model: "glm-5.3",
+		Stream: n%2 == 0, Status: 200, ReqBytes: int64(100 + n), RespBytes: int64(200 + n),
+		RespContentType: "application/json", EstInputTokens: n, Events: n,
+		ParseErrs: 0, Truncated: n%7 == 0, DurationMS: int64(n), FirstByte: time.Duration(n) * time.Millisecond,
+		Err: "",
+	}
+}
+
+func TestStore_BatchFlushBySize(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) {
+		c.BatchSize = 3
+		c.FlushInterval = time.Hour // 尺寸触发之外不靠时间
+	})
+	db := openDB(t, dir)
+	for i := 1; i <= 3; i++ {
+		st.Handle(ev(i))
+	}
+	if !waitUntil(func() bool { return rowCount(t, db) == 3 }) {
+		t.Fatalf("BatchSize=3 未触发尺寸落盘：rows=%d", rowCount(t, db))
+	}
+	// 落盘内容与 Event 字段一致
+	var model, path string
+	var status, tokens, firstByte int64
+	if err := db.QueryRow(`SELECT model, path, status, est_input_tokens, first_byte_ns FROM requests WHERE req_id = 2`).
+		Scan(&model, &path, &status, &tokens, &firstByte); err != nil {
+		t.Fatalf("读回: %v", err)
+	}
+	if model != "glm-5.3" || path != "/v1/messages" || status != 200 ||
+		tokens != 2 || firstByte != int64(2*time.Millisecond) {
+		t.Fatalf("字段不符: model=%q path=%q status=%d tokens=%d first_byte=%d",
+			model, path, status, tokens, firstByte)
+	}
+}
+
+func TestStore_BatchFlushByTime(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) {
+		c.BatchSize = 1000 // 尺寸不触发
+		c.FlushInterval = 20 * time.Millisecond
+	})
+	db := openDB(t, dir)
+	st.Handle(ev(1))
+	if !waitUntil(func() bool { return rowCount(t, db) == 1 }) {
+		t.Fatalf("FlushInterval 未触发时间落盘：rows=%d", rowCount(t, db))
+	}
+}
+
+func TestStore_QueueFullDropsExactly(t *testing.T) {
+	dir := t.TempDir()
+	gate := make(chan struct{})
+	hookGot := make(chan struct{}, 1)
+	st := testStore(t, dir, func(c *Config) {
+		c.BatchSize = 1
+		c.FlushInterval = time.Hour
+	})
+	st.flushHook = func() { // 首次 flush 卡住：写者被钉在 flush 里，队列不再被消费
+		select {
+		case hookGot <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+
+	st.Handle(ev(1)) // 被写者取走 → 卡在 flushHook
+	<-hookGot        // 与写者同步：此刻 queue 空、flush 挂起
+	st.Handle(ev(2)) // queue cap=2：入队
+	st.Handle(ev(3)) // 入队
+	st.Handle(ev(4)) // 满 → 精确 1 丢弃（丢弃计数确定，与调度无关——审查 critical-1 手法同源）
+	if dropped, want := st.Dropped(), int64(1); dropped != want {
+		t.Fatalf("Dropped = %d，期望精确 1", dropped)
+	}
+
+	close(gate) // 放行：3 行全部落盘
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == 3 }) {
+		t.Fatalf("放行后应落盘 3 行，实际 %d", rowCount(t, db))
+	}
+	if got := st.Dropped(); got != 1 {
+		t.Fatalf("放行后丢弃计数不得变化，仍应 1，实际 %d", got)
+	}
+}
+
+func TestStore_CloseDrainsAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) {
+		c.BatchSize = 1000
+		c.FlushInterval = time.Hour // 只靠 Close 排空
+	})
+	const n = 20
+	for i := 1; i <= n; i++ {
+		st.Handle(ev(i))
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	db := openDB(t, dir)
+	if got := rowCount(t, db); got != n {
+		t.Fatalf("Close 排空后 rows = %d, want %d（验收：零丢失）", got, n)
+	}
+	if got := st.Dropped(); got != 0 {
+		t.Fatalf("Close 排空不应产生丢弃，Dropped=%d", got)
+	}
+	// Close 后 Handle 按丢弃计、不 panic
+	st.Handle(ev(999))
+	if got := st.Dropped(); got != 1 {
+		t.Fatalf("Close 后 Handle 应计丢弃，Dropped=%d", got)
+	}
+	// 二次 Close 幂等
+	if err := st.Close(); err != nil {
+		t.Fatalf("二次 Close: %v", err)
+	}
+}
+
+func TestStore_WriteFailureCountsDropped(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) { c.BatchSize = 1; c.FlushInterval = time.Hour })
+	// 破坏 schema：让 flush 的 INSERT 失败（模拟写失败自愈路径）
+	if _, err := st.db.Exec(`DROP TABLE requests`); err != nil {
+		t.Fatalf("DROP: %v", err)
+	}
+	st.Handle(ev(1))
+	if !waitUntil(func() bool { return st.Dropped() == 1 }) {
+		t.Fatalf("写失败应计丢弃，Dropped=%d", st.Dropped())
+	}
+	_ = st.Close()
+}
+
+func TestStore_KillReopenSurvivesWAL(t *testing.T) {
+	// 验收 2：进程被杀的进程内等价物 = 绕过 Close 的排空路径直接关底层句柄
+	//（OS 文件锁随句柄释放——与 kill -9 后锁释放同效）；已提交事务经 WAL 持久，
+	// 重开完整可读。未 flush 的队列内容随之丢弃（有界 ≤ BatchSize，ADR-0008 口径）。
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) { c.BatchSize = 2; c.FlushInterval = time.Hour })
+	st.Handle(ev(1))
+	st.Handle(ev(2))
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == 2 }) {
+		t.Fatalf("flush 未完成：rows=%d", rowCount(t, db))
+	}
+	st.Handle(ev(3)) // 只进队列、未落盘（随「杀进程」丢弃）
+	abandonForTest(st)
+	_ = db.Close()
+
+	// 重开：已提交的 2 行在；版本不重跑迁移
+	st2, err := New(Config{Dir: dir, Now: time.Now})
+	if err != nil {
+		t.Fatalf("杀后重开: %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	db2 := openDB(t, dir)
+	if got := rowCount(t, db2); got != 2 {
+		t.Fatalf("WAL 恢复后 rows = %d, want 2（已提交事务必须存活）", got)
+	}
+}
+
+func TestStore_DoubleOpenClearError(t *testing.T) {
+	// 验收 3：同目录第二个 Store 必须拿到清晰错误（含占用提示）；首库不受影响。
+	dir := t.TempDir()
+	st := testStore(t, dir, nil)
+	st.Handle(ev(1))
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == 1 }) {
+		t.Fatalf("首库写入未落盘")
+	}
+
+	_, err := New(Config{Dir: dir, Now: time.Now})
+	if err == nil {
+		t.Fatal("同目录双开必须报错（验收 3）")
+	}
+	if !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("错误信息应含「占用」提示: %v", err)
+	}
+	// 首库数据完好、可继续写
+	if got := rowCount(t, db); got != 1 {
+		t.Fatalf("双开后首库数据 = %d, want 1", got)
+	}
+	st.Handle(ev(2))
+	if !waitUntil(func() bool { return rowCount(t, db) == 2 }) {
+		t.Fatalf("双开后首库应可继续写")
+	}
+	// 不同目录互不影响
+	other := t.TempDir()
+	if _, err := New(Config{Dir: other, Now: time.Now}); err != nil {
+		t.Fatalf("不同目录不应报错: %v", err)
+	}
+}
+
+func TestStore_RetentionCleanup(t *testing.T) {
+	// 保留期清理：注入 Now。旧于 Retention 的行在重开时被清理（New 时跑一次），
+	// 新行保留。unit 直调 cleanup 验证同一路径。
+	old := time.Unix(1700000000, 0) // 2023-11-14
+	now := old.Add(15 * 24 * time.Hour)
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) {
+		c.Now = func() time.Time { return now }
+		c.Retention = 14 * 24 * time.Hour
+		c.BatchSize = 1
+		c.FlushInterval = time.Hour
+	})
+	eOld, eNew := ev(1), ev(2)
+	eOld.Time = old
+	eNew.Time = now
+	st.Handle(eOld)
+	st.Handle(eNew)
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == 2 }) {
+		t.Fatalf("两行未落盘")
+	}
+	// 直调清理路径（与 writer 周期清理同一函数）
+	st.mu.Lock()
+	cut := st.cfg.Now().Add(-st.cfg.Retention).UnixNano()
+	st.mu.Unlock()
+	if _, err := st.cleanup(cut); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if got := rowCount(t, db); got != 1 {
+		t.Fatalf("保留期后应剩 1 行，实际 %d", got)
+	}
+	var rid int64
+	if err := db.QueryRow(`SELECT req_id FROM requests`).Scan(&rid); err != nil || rid != 2 {
+		t.Fatalf("留下的是新行: rid=%d err=%v", rid, err)
+	}
+	// New 时的清理路径：再造旧行 → 重开 → 旧行被清
+	st.Handle(eOld)
+	if !waitUntil(func() bool { return rowCount(t, db) == 2 }) {
+		t.Fatalf("旧行未落盘")
+	}
+	_ = st.Close()
+	st2 := testStore(t, dir, func(c *Config) {
+		c.Now = func() time.Time { return now.Add(time.Hour) }
+		c.Retention = 14 * 24 * time.Hour
+	})
+	if !waitUntil(func() bool { return rowCount(t, db) == 1 }) {
+		t.Fatalf("重开清理后应剩 1 行，实际 %d", rowCount(t, db))
+	}
+	_ = st2.Close()
+}
+
+func TestStore_HandleAfterCloseDrops(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) { c.BatchSize = 1; c.FlushInterval = time.Hour })
+	st.Handle(ev(1))
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == 1 }) {
+		t.Fatal("前置 flush 未完成")
+	}
+	_ = db.Close()
+	_ = st.Close()
+	for i := 0; i < 3; i++ {
+		st.Handle(ev(100 + i))
+	}
+	if got := st.Dropped(); got != 3 {
+		t.Fatalf("Close 后 Handle 应计丢弃 3 次，实际 %d", got)
+	}
+}
+
+// TestStoreBench_Write100K 是验收 1：10 万条事件写入基准与写延迟分位数。
+// SEAKEEP_STOREBENCH=1 门控（探针先例，默认跳过不进 CI）；数字入任务包证据节。
+func TestStoreBench_Write100K(t *testing.T) {
+	if os.Getenv("SEAKEEP_STOREBENCH") == "" {
+		t.Skip("验收 1 基准：SEAKEEP_STOREBENCH=1 时运行（docs/tasks/T2.2.md 方法节）")
+	}
+	dir := t.TempDir()
+	st := testStore(t, dir, nil) // 全默认：批量 500 / 200ms / 队列 1024
+	const n = 100000
+
+	start := time.Now()
+	for i := 1; i <= n; i++ {
+		st.Handle(ev(i % 100000))
+	}
+	// 等全部落盘：轮询行数到 n
+	db := openDB(t, dir)
+	if !waitUntil(func() bool { return rowCount(t, db) == n }) {
+		t.Fatalf("10 万条未全部落盘：rows=%d dropped=%d", rowCount(t, db), st.Dropped())
+	}
+	elapsed := time.Since(start)
+	if d := st.Dropped(); d != 0 {
+		t.Fatalf("基准路径不应丢弃，Dropped=%d", d)
+	}
+	var mu sync.Mutex
+	// 写延迟分位数：flush() 内建记录每次批量事务的落盘时延（store_dropped 同级的
+	// 观测面），此处取 p50/p95/p99 入证据节。
+	mu.Lock()
+	ls := append([]time.Duration(nil), st.flushLatencies...)
+	mu.Unlock()
+	if len(ls) == 0 {
+		t.Fatal("无 flush 时延记录")
+	}
+	pct := func(p float64) time.Duration {
+		sorted := append([]time.Duration(nil), ls...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+		return sorted[int(float64(len(sorted)-1)*p)]
+	}
+	throughput := float64(n) / elapsed.Seconds()
+	t.Logf("10 万条写入 总耗时=%v 吞吐=%.0f 行/秒 flush 批次=%d 批规模=%.0f 行",
+		elapsed, throughput, len(ls), float64(n)/float64(len(ls)))
+	t.Logf("单批落盘时延 p50=%v p95=%v p99=%v max=%v",
+		pct(0.5), pct(0.95), pct(0.99), pct(1.0))
+}
