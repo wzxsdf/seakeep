@@ -7,19 +7,19 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-15（**T2.1 in-review，一轮 Request changes 处置完毕待复审**——critical-1 gate 化重写 + CI 全绿；M1 已完成待 tag `v0.1`）
+> 最后更新：2026-12-15（**T2.1 ✅ done（PR #17 → `4f22fae`）**——M2 1/5；下一任务 T2.2 存储（SQLite + 迁移器）；M1 已完成待 tag `v0.1`）
 
 ## 一句话状态
 
-**M1 ✅ 完成（待人打 tag v0.1）**；**T2.1 一轮审查 Request changes 处置完毕，待复审**——critical-1（DropCounter 测试调度顺序依赖）gate 化重写 `-race -count=30` 0 败 + CI 四门全绿；major-1 白名单补 prometheus/common、client_model；minor-1/2 数字更正（cli 74.7%、实现 +504/−47，gotchas 第四次复犯记录）；nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察。
+**M2 进行中（1/5）：T2.1 遥测底座 ✅ done（2026-12-15，PR #17 → `4f22fae`）**——有界总线（永不阻塞/丢弃精确）、7 指标 + `/metrics`、slog JSON 日志、core FirstByte、双路口径（录制同步/遥测走总线）；一轮 Request changes（critical-1 gate 化重写 + major-1 白名单 + minor-1/2 数字更正）处置后合并。M1 ✅ 完成待人打 tag `v0.1`。下一步 **T2.2 存储**。原待审状态：——critical-1（DropCounter 测试调度顺序依赖）gate 化重写 `-race -count=30` 0 败 + CI 四门全绿；major-1 白名单补 prometheus/common、client_model；minor-1/2 数字更正（cli 74.7%、实现 +504/−47，gotchas 第四次复犯记录）；nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察。
 
 ## 现在该做什么（照着做即可）
 
 1. **打 tag**（人执行，M1 出口最后一手，若还没打）：`git tag -a v0.1 -m "M1 透明管道：Claude Code 经网关无感" && git push origin v0.1`；
-2. **审查 T2.1 PR**（粘贴下方审查模板；审查者用独立会话，不参考实现记录）；
-3. 合并后下一任务：**T2.2 存储**（`internal/hub/store`，SQLite + 迁移器；02 原任务包直接可用）。
+2. 开一个**新的**编码 Agent 会话实现 **T2.2 存储**（粘贴下方启动指令；任务包若缺失由实现会话按手册 §4 步骤 1 代笔，先给 ≤ 15 行计划等你确认；**红阶段测试独立提交**——T2.1 审查 nit-1 采纳的流程先例）；
+3. PR 开出后回填审查模板 PR 号，合并前审查照旧。
 
-### 启动指令（当前任务：T2.2；T2.1 审查用下方模板）
+### 启动指令（当前任务：T2.2，T2.1 已完成）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -36,11 +36,11 @@
 「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做，任务号跟随当前任务：T2.1 → PR 号开出后回填）
+### 审查与对抗（合并前做，任务号跟随当前任务：T2.2 → PR 号开出后回填）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T2.1.md，审查 PR #17。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T2.2.md，审查 PR <开出后回填>。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -57,7 +57,7 @@
 | - | - | - |
 | M0 立项与环境 | — | ✅ done（2026-12-09，CI 线上全绿） |
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag 待人打）；出口标志四条全部达成 |
-| M2 看得见 | v0.2 | **进行中（T2.1 in-review）** |
+| M2 看得见 | v0.2 | **进行中（1/5：T2.1 done；下一 T2.2）** |
 | M3 扛得住 + 验得了 | v0.3 | 未开始（主线，不可裁） |
 | M4 串得起来 | v0.4 | 未开始 |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
@@ -76,7 +76,7 @@
 | T1.7 录制器 | ✅ done | PR #14 已合并（2026-12-13 → `bc3cd9d`）：JSONL 一行一请求、UTC 按日滚动、五类密钥脱敏**先全量脱敏后截断**、写失败计数自愈、头白名单（C12 全集）；红→绿（`422e592` 实测 7 败→`2a87caa`）、覆盖率 **96.8%**、实现 281 insertions；**零核心 diff**（订阅接线归 serve 任务）；审查：一轮 Request changes（major-1 跨界残段/base64 豁免两个泄漏口）→ 处置 `e19f5d5`（修复 + `TestRecord_RedactBeforeTruncate` 回归 + tchar 全集 + 证据数字更正 + gotchas 元规则）→ 复审 **Approve**（探针重放 + 顺序回退变异双向验证闭环） |
 | T1.8 接真实 Claude Code | ✅ done | PR #16 已合并（2026-12-14 → `055dc33`）：真实会话经 serve 无感跑通（GLM/BigModel，7 请求录制，2×200 完整流）；验收 1 TTFT p99 1.76/1.61ms<5ms；验收 2 金样本 4 条入库（TestGoldenSamplesParse 过，人已批准）；验收 3 facts.md 待复核 1 第一半结清 + BigModel 403 非标准信封新事实；OTel 同值比对挂 T2.x；M1 出口四标志全部达成（无感 ✓ 覆盖表+变异抽检 ✓ 金样本 ✓ 开销 ✓） |
 | T1.7b serve 接线 | ✅ done | PR #15 已合并（2026-12-14 → `e3eb75f`）：`seakeep serve` 装配 Proxy + 录制器（默认只听 127.0.0.1:8787、非回环装配期拒绝、上游只来自配置、录制默认关）；core 请求级 hook `OnRequestDone` 每请求恰一次 + 有界响应捕获；红→绿 12 测试、覆盖率 core **92.3%**、实现 385 insertions；root_test.go 移出 serve 已 §8.3 披露；冒烟（真实二进制 + mock 上游）全对；审查 **Approve**（变异 M1/M2 钉住恰一次与回环校验；冒烟含 base64 意外实测）——minor×3 处置后合并（口径段更正/Err 语义注释/doc.go 白名单措辞），nit×3 记录（nit-1 已改，nit-2/3 归 T2.x） |
-| T2.1 遥测底座 | 🔄 in-review | 分支 `t/T2.1-telemetry`（2026-12-14 实现完成，PR #17）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（首响应字节时延，零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli **74.7%**（minor-1 更正），实现 diff **+504/−47**（审查者口径，minor-2 更正）；审查处置完毕：critical-1 gate 化重写（调度顺序依赖，CI/本地双红 → `-race -count=30` 0 败 + CI 四门全绿）、major-1 白名单补 prometheus/common + client_model 两行、nit-3 随 critical 消除、nit-1 采纳（下任务恢复独立红提交）、nit-2 留观察；**挂账兑现 2 件**（T1.6 nit-1 helper 抽离、T1.7 复审 nit 截断标记两方向回归）；待复审 |
+| T2.1 遥测底座 | ✅ done | PR #17 已合并（2026-12-15 → `4f22fae`，merge 非 squash）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli 74.7%，实现 **+504/−47**；审查：一轮 Request changes → 处置 `326df00`（critical-1 gate 化重写 `-race -count=30` 0 败 + CI 四门全绿、major-1 白名单补 prometheus/common + client_model、minor-1/2 数字更正入 gotchas、nit-1 采纳为流程先例、nit-2 留观察、nit-3 随 critical 消除）；**挂账兑现 2 件**（T1.6 nit-1 helper 抽 `testing_helpers_test.go` 纯移动 §8.3 披露、T1.7 复审 nit 截断标记按脱敏后长度两方向回归）；冒烟（真实二进制 + mock：200 流 / 502 两路径）全对 |
 
 ## 挂账与待决
 
@@ -93,6 +93,7 @@
 - [issue #11](https://github.com/wzxsdf/seakeep/issues/11)：上游响应头超时缺失（T1.4 审查 minor-1）→ ✅ 已随 PR #12 合并落地并关闭（2026-12-13；`ResponseHeaderTimeout` 默认 120s，覆盖非流式）；流内 idle/总时长超时归 T3.3
 - **T1.4 审查 minor-2**：请求侧逐跳头剥离只有白盒测试、无调用点行为断言（变异 M1 存活）→ ✅ 已随 PR #12 合并落地并关闭（2026-12-13；`TestBuildUpstreamRequest_StripsHopByHop`，新增函数不改既有测试）
 - **T1.6 审查 nit-1（挂账）**：契约测试复用同包行为测试文件的 10 个 helper（`mustURL`/`startProxy`/`newCaptureUpstream`/`sseFrame`/`readFrameArrivals` 等），行为层重构获授权、会连带契约层编译失败 → ✅ 已随 T2.1 兑现：11 个跨文件 helper 抽到中立文件 `testing_helpers_test.go`（纯移动，§8.3 披露）
+- **T2.1 审查 nit-1（流程先例，2026-12-15 采纳）**：红阶段测试独立提交（T1.4–T1.7b 先例）——T2.1 测试与实现同提交致红证据不可由提交史复核，**T2.2 起恢复**
 - count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
 
 ## 排期位置与保险
