@@ -137,13 +137,13 @@ func runUsage(w io.Writer, opts queryOpts, now time.Time) error {
 		return writeJSON(w, u)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(tw, "窗口\t%s ~ %s（本地时区 %s）\n",
+	_, _ = fmt.Fprintf(tw, "窗口\t%s ~ %s（本地时区 %s）\n",
 		since.Format("2006-01-02 15:04"), until.Format("2006-01-02 15:04"), since.Format("-07:00"))
-	fmt.Fprintf(tw, "请求数\t%d\n", u.Requests)
-	fmt.Fprintf(tw, "失败数\t%d\n", u.Failures)
-	fmt.Fprintf(tw, "预估输入 tokens\t%d\n", u.EstInputTokens)
-	fmt.Fprintf(tw, "截断数\t%d\n", u.Truncated)
-	fmt.Fprintf(tw, "时延 p50/p95/max (ms)\t%d / %d / %d\n",
+	_, _ = fmt.Fprintf(tw, "请求数\t%d\n", u.Requests)
+	_, _ = fmt.Fprintf(tw, "失败数\t%d\n", u.Failures)
+	_, _ = fmt.Fprintf(tw, "预估输入 tokens\t%d\n", u.EstInputTokens)
+	_, _ = fmt.Fprintf(tw, "截断数\t%d\n", u.Truncated)
+	_, _ = fmt.Fprintf(tw, "时延 p50/p95/max (ms)\t%d / %d / %d\n",
 		u.DurationP50MS, u.DurationP95MS, u.DurationMaxMS)
 	return tw.Flush()
 }
@@ -165,13 +165,13 @@ func runRequests(w io.Writer, opts queryOpts) error {
 		return writeJSON(w, rows)
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "（无记录）")
+		_, _ = fmt.Fprintln(w, "（无记录）")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\t请求ID\t时间\t方法\t状态\t时延ms\t模型\t路径")
+	_, _ = fmt.Fprintln(tw, "ID\t请求ID\t时间\t方法\t状态\t时延ms\t模型\t路径")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
 			r.ID, r.ReqID, r.Time.Format("01-02 15:04:05"), r.Method,
 			r.Status, r.DurationMS, r.Model, r.Path)
 	}
@@ -199,13 +199,13 @@ func runFailures(w io.Writer, opts queryOpts, now time.Time) error {
 		return writeJSON(w, rows)
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "（无失败记录）")
+		_, _ = fmt.Fprintln(w, "（无失败记录）")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\t请求ID\t时间\t方法\t状态\t时延ms\t路径\t错误")
+	_, _ = fmt.Fprintln(tw, "ID\t请求ID\t时间\t方法\t状态\t时延ms\t路径\t错误")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
 			r.ID, r.ReqID, r.Time.Format("01-02 15:04:05"), r.Method,
 			r.Status, r.DurationMS, r.Path, r.Err)
 	}
@@ -234,26 +234,26 @@ func runRequest(w io.Writer, opts queryOpts, idArg string) error {
 		return writeJSON(w, r)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(tw, "ID\t%d\n", r.ID)
-	fmt.Fprintf(tw, "请求ID\t%d\n", r.ReqID)
-	fmt.Fprintf(tw, "时间\t%s\n", r.Time.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(tw, "方法\t%s\n", r.Method)
-	fmt.Fprintf(tw, "路径\t%s\n", r.Path)
-	fmt.Fprintf(tw, "查询\t%s\n", r.Query)
-	fmt.Fprintf(tw, "模型\t%s\n", r.Model)
-	fmt.Fprintf(tw, "流式\t%v\n", r.Stream)
-	fmt.Fprintf(tw, "状态\t%d\n", r.Status)
-	fmt.Fprintf(tw, "请求字节\t%d\n", r.ReqBytes)
-	fmt.Fprintf(tw, "响应字节\t%d\n", r.RespBytes)
-	fmt.Fprintf(tw, "响应类型\t%s\n", r.RespContentType)
-	fmt.Fprintf(tw, "预估输入 tokens\t%d\n", r.EstInputTokens)
-	fmt.Fprintf(tw, "事件数\t%d\n", r.Events)
-	fmt.Fprintf(tw, "解析错误\t%d\n", r.ParseErrs)
-	fmt.Fprintf(tw, "截断\t%v\n", r.Truncated)
-	fmt.Fprintf(tw, "时延ms\t%d\n", r.DurationMS)
-	fmt.Fprintf(tw, "首字节\t%v\n", r.FirstByte)
+	_, _ = fmt.Fprintf(tw, "ID\t%d\n", r.ID)
+	_, _ = fmt.Fprintf(tw, "请求ID\t%d\n", r.ReqID)
+	_, _ = fmt.Fprintf(tw, "时间\t%s\n", r.Time.Format("2006-01-02 15:04:05"))
+	_, _ = fmt.Fprintf(tw, "方法\t%s\n", r.Method)
+	_, _ = fmt.Fprintf(tw, "路径\t%s\n", r.Path)
+	_, _ = fmt.Fprintf(tw, "查询\t%s\n", r.Query)
+	_, _ = fmt.Fprintf(tw, "模型\t%s\n", r.Model)
+	_, _ = fmt.Fprintf(tw, "流式\t%v\n", r.Stream)
+	_, _ = fmt.Fprintf(tw, "状态\t%d\n", r.Status)
+	_, _ = fmt.Fprintf(tw, "请求字节\t%d\n", r.ReqBytes)
+	_, _ = fmt.Fprintf(tw, "响应字节\t%d\n", r.RespBytes)
+	_, _ = fmt.Fprintf(tw, "响应类型\t%s\n", r.RespContentType)
+	_, _ = fmt.Fprintf(tw, "预估输入 tokens\t%d\n", r.EstInputTokens)
+	_, _ = fmt.Fprintf(tw, "事件数\t%d\n", r.Events)
+	_, _ = fmt.Fprintf(tw, "解析错误\t%d\n", r.ParseErrs)
+	_, _ = fmt.Fprintf(tw, "截断\t%v\n", r.Truncated)
+	_, _ = fmt.Fprintf(tw, "时延ms\t%d\n", r.DurationMS)
+	_, _ = fmt.Fprintf(tw, "首字节\t%v\n", r.FirstByte)
 	if r.Err != "" {
-		fmt.Fprintf(tw, "错误\t%s\n", r.Err)
+		_, _ = fmt.Fprintf(tw, "错误\t%s\n", r.Err)
 	}
 	return tw.Flush()
 }

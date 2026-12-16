@@ -258,7 +258,7 @@ func explainPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 	if err != nil {
 		t.Fatalf("EXPLAIN %q: %v", query, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var sb strings.Builder
 	for rows.Next() {
 		var id, parent, notused int

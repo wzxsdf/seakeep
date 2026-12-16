@@ -121,7 +121,7 @@ func QueryUsage(db *sql.DB, since, until time.Time) (Usage, error) {
 	if err != nil {
 		return u, fmt.Errorf("store: usage 时延: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var durs []int64
 	for rows.Next() {
 		var d int64
@@ -182,7 +182,7 @@ func QueryRecent(db *sql.DB, limit int) ([]RequestRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: 最近记录: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]RequestRow, 0, limit) // 非空切片：空库 JSON 输出 [] 而非 null
 	for rows.Next() {
 		r, err := scanRequestRow(rows)
@@ -203,7 +203,7 @@ func QueryFailures(db *sql.DB, since time.Time, limit int) ([]RequestRow, error)
 	if err != nil {
 		return nil, fmt.Errorf("store: 失败查询: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]RequestRow, 0, limit)
 	for rows.Next() {
 		r, err := scanRequestRow(rows)

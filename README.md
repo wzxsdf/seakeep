@@ -16,8 +16,8 @@
 实时进度看板：**[docs/PROGRESS.md](docs/PROGRESS.md)**（当前在哪、下一步做什么、可直接粘贴的
 启动指令；每个任务会话结束由编码 Agent 刷新）。里程碑路线图见
 [docs/02-实施计划.md](docs/02-实施计划.md)。当前真实可用的子命令：`serve`（透明代理）与
-`mock`（脚本化假上游）；`chaos` / `lab` / `check` / `agent` 仍是占位桩——
-这是刻意的诚实，不是遗漏。
+`mock`（脚本化假上游），以及查询四命令 `usage` / `requests` / `failures` / `request`（M2）；
+`chaos` / `lab` / `check` / `agent` 仍是占位桩——这是刻意的诚实，不是遗漏。
 
 ## 30 秒试用（M1：透明管道）
 
@@ -36,6 +36,20 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude -p "三句话总结 docs/00-总�
 - 可选：`--record-dir <dir>` 按日滚动写 JSONL 元数据（默认关；`--record-content`
   开启正文并经脱敏）；`--data-dir <dir>` 事件元数据入 SQLite（默认关；正文永不入，
   双 serve 同目录会被拒绝）；`--log-level <debug|info|warn|error>` JSON 日志到 stderr。
+
+## 查询本地数据（M2）
+
+serve 以 `--data-dir <dir>` 运行后，同一目录可随时查询——serve 不必停（WAL 并发读）：
+
+```bash
+./seakeep usage --data-dir <dir>                 # 今日用量：请求数/失败数/tokens/时延 p50/p95/max
+./seakeep usage --data-dir <dir> --days 7 --json # 回看 7 天（本地自然日，含今日；JSON 带时区偏移）
+./seakeep requests --data-dir <dir> --limit 20   # 最近请求（id 是跨进程稳定的行号）
+./seakeep failures --data-dir <dir>              # 失败请求：status>=400 或未达上游
+./seakeep request 42 --data-dir <dir>            # 单条详情（未找到则明确报错、非零退出）
+```
+
+每命令缺省为人读表格，`--json` 为机器可读单行 JSON。只存元数据不存内容（ADR-0009）。
 
 ## 开发
 
