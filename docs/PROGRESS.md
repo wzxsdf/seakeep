@@ -40,7 +40,7 @@ T2.2 起的流程先例）。完成后运行 make check，把完整输出原样�
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T2.2.md，审查 PR <开出后回填>。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T2.2.md，审查 PR #18。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -77,7 +77,7 @@ T2.2 起的流程先例）。完成后运行 make check，把完整输出原样�
 | T1.8 接真实 Claude Code | ✅ done | PR #16 已合并（2026-12-14 → `055dc33`）：真实会话经 serve 无感跑通（GLM/BigModel，7 请求录制，2×200 完整流）；验收 1 TTFT p99 1.76/1.61ms<5ms；验收 2 金样本 4 条入库（TestGoldenSamplesParse 过，人已批准）；验收 3 facts.md 待复核 1 第一半结清 + BigModel 403 非标准信封新事实；OTel 同值比对挂 T2.x；M1 出口四标志全部达成（无感 ✓ 覆盖表+变异抽检 ✓ 金样本 ✓ 开销 ✓） |
 | T1.7b serve 接线 | ✅ done | PR #15 已合并（2026-12-14 → `e3eb75f`）：`seakeep serve` 装配 Proxy + 录制器（默认只听 127.0.0.1:8787、非回环装配期拒绝、上游只来自配置、录制默认关）；core 请求级 hook `OnRequestDone` 每请求恰一次 + 有界响应捕获；红→绿 12 测试、覆盖率 core **92.3%**、实现 385 insertions；root_test.go 移出 serve 已 §8.3 披露；冒烟（真实二进制 + mock 上游）全对；审查 **Approve**（变异 M1/M2 钉住恰一次与回环校验；冒烟含 base64 意外实测）——minor×3 处置后合并（口径段更正/Err 语义注释/doc.go 白名单措辞），nit×3 记录（nit-1 已改，nit-2/3 归 T2.x） |
 | T2.1 遥测底座 | ✅ done | PR #17 已合并（2026-12-15 → `4f22fae`，merge 非 squash）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli 74.7%，实现 **+504/−47**；审查：一轮 Request changes → 处置 `326df00`（critical-1 gate 化重写 `-race -count=30` 0 败 + CI 四门全绿、major-1 白名单补 prometheus/common + client_model、minor-1/2 数字更正入 gotchas、nit-1 采纳为流程先例、nit-2 留观察、nit-3 随 critical 消除）；**挂账兑现 2 件**（T1.6 nit-1 helper 抽 `testing_helpers_test.go` 纯移动 §8.3 披露、T1.7 复审 nit 截断标记按脱敏后长度两方向回归）；冒烟（真实二进制 + mock：200 流 / 502 两路径）全对 |
-| T2.2 存储 | 🔄 in-review | 分支 `t/T2.2-store`（2026-12-16 实现完成，PR <开出后回填>）：`internal/hub/store`——schema_migrations 严格递增迁移器 + v1.sql 内嵌（requests 一表 + §8.2 关联键列可空备好 + 三索引；范围裁剪显式记录）；单写者批量 500 行/200ms；claim.db BEGIN EXCLUSIVE 独占哨兵（双 serve 第二进程 300ms 内清晰报错，OS 锁随进程死亡自动释放）；WAL + synchronous=NORMAL；保留期 14 天（开库 + 每小时）；Handle 有界入队丢弃计数；serve `--data-dir`（默认关，closer 顺序 bus→store）；覆盖率 store **84.2%**；四验收全过（10 万条 1352 行/秒 p99 批时延 413ms 入证据节、强杀 WAL 恢复、双 serve、占位 v2 升级）；**红阶段测试独立成提交（nit-1 先例首兑现）**；脚手架/时序缺陷 5 处实测修复（任务包证据节） |
+| T2.2 存储 | 🔄 in-review | 分支 `t/T2.2-store`（2026-12-16 实现完成，PR #18）：`internal/hub/store`——schema_migrations 严格递增迁移器 + v1.sql 内嵌（requests 一表 + §8.2 关联键列可空备好 + 三索引；范围裁剪显式记录）；单写者批量 500 行/200ms；claim.db BEGIN EXCLUSIVE 独占哨兵（双 serve 第二进程 300ms 内清晰报错，OS 锁随进程死亡自动释放）；WAL + synchronous=NORMAL；保留期 14 天（开库 + 每小时）；Handle 有界入队丢弃计数；serve `--data-dir`（默认关，closer 顺序 bus→store）；覆盖率 store **84.2%**；四验收全过（10 万条 1352 行/秒 p99 批时延 413ms 入证据节、强杀 WAL 恢复、双 serve、占位 v2 升级）；**红阶段测试独立成提交（nit-1 先例首兑现）**；脚手架/时序缺陷 5 处实测修复（任务包证据节） |
 
 ## 挂账与待决
 
