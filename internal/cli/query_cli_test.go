@@ -29,7 +29,7 @@ func cliDayMidnight(offsetDays int) time.Time {
 }
 
 // cliEvAt 构造字段可断言的事件（字段值由 seed 推导）。
-func cliEvAt(seed int, status int64, ts time.Time) telemetry.Event {
+func cliEvAt(seed int, status int, ts time.Time) telemetry.Event {
 	errStr := ""
 	if status == 0 {
 		errStr = "dial upstream: connection refused"
@@ -39,8 +39,8 @@ func cliEvAt(seed int, status int64, ts time.Time) telemetry.Event {
 		Method: "POST", Path: "/v1/messages", RawQuery: "beta=true",
 		Model: "glm-5.3", Stream: seed%2 == 0, Status: status,
 		ReqBytes: int64(100 + seed), RespBytes: int64(2000 + seed),
-		RespContentType: "application/json", EstInputTokens: int64(10 * seed),
-		Events: int64(seed), DurationMS: int64(50 + seed), Err: errStr,
+		RespContentType: "application/json", EstInputTokens: 10 * seed,
+		Events: seed, DurationMS: int64(50 + seed), Err: errStr,
 	}
 }
 

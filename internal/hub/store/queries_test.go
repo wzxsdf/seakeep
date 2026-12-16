@@ -32,7 +32,7 @@ func qDay(d, hour, m int) time.Time {
 }
 
 // qe 构造字段可精确断言的事件（字段值由 seed 推导，见断言处的算式）。
-func qe(seed int, ts time.Time, status int64, durMS int64) telemetry.Event {
+func qe(seed int, ts time.Time, status int, durMS int64) telemetry.Event {
 	errStr := ""
 	if status == 0 {
 		errStr = "dial upstream: connection refused" // 未达上游的典型形态
@@ -44,8 +44,8 @@ func qe(seed int, ts time.Time, status int64, durMS int64) telemetry.Event {
 		Stream:   seed%2 == 0,
 		Status:   status,
 		ReqBytes: int64(100 + seed), RespBytes: int64(2000 + seed),
-		RespContentType: "application/json", EstInputTokens: int64(10 * seed),
-		Events: int64(seed), Truncated: seed%4 == 0,
+		RespContentType: "application/json", EstInputTokens: 10 * seed,
+		Events: seed, Truncated: seed%4 == 0,
 		DurationMS: durMS, FirstByte: time.Duration(durMS) * time.Millisecond,
 		Err: errStr,
 	}
@@ -156,9 +156,9 @@ func TestQueryRecent_OrderAndFields(t *testing.T) {
 	if rows[0].ReqID != 6 || rows[1].ReqID != 5 {
 		t.Fatalf("顺序不符: req_id=[%d %d]，期望 [6 5]", rows[0].ReqID, rows[1].ReqID)
 	}
-	// 逐字段（seed 6 的算式）：id 是库内 rowid，与落盘顺序一致
+	// 逐字段（seed 6 的算式）：id 是库内 rowid，与落盘顺序一致（seed 6 第二条插入 → id=2）
 	r := rows[0]
-	if r.ID != 1 || r.ReqID != 6 || !r.Time.Equal(qDay(0, 11, 0)) ||
+	if r.ID != 2 || r.ReqID != 6 || !r.Time.Equal(qDay(0, 11, 0)) ||
 		r.Method != "POST" || r.Path != "/v1/messages" || r.Query != "beta=true" ||
 		r.Model != "model-0" || !r.Stream || r.Status != 200 ||
 		r.ReqBytes != 106 || r.RespBytes != 2006 || r.RespContentType != "application/json" ||
@@ -225,7 +225,7 @@ func TestQueryByID_FoundAndMissing(t *testing.T) {
 		t.Fatalf("QueryByID: %v", err)
 	}
 	if r.ID != 1 || r.ReqID != 8 || r.Status != 418 || r.DurationMS != 77 ||
-		r.EstInputTokens != 80 || r.Model != "model-2" || r.Stream ||
+		r.EstInputTokens != 80 || r.Model != "model-2" || !r.Stream || // seed 8 偶数 → stream
 		r.RespBytes != 2008 || !r.Time.Equal(qDay(0, 10, 0)) {
 		t.Fatalf("字段不符: %+v", r)
 	}
