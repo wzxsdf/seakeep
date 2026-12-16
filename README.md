@@ -34,7 +34,8 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude -p "三句话总结 docs/00-总�
 - `curl 127.0.0.1:8787/metrics`：Prometheus 文本格式的请求/时长/TTFT/token 指标
   （标签只有有限集合：状态码 × 是否流式——模型名等高基数字段不进标签）。
 - 可选：`--record-dir <dir>` 按日滚动写 JSONL 元数据（默认关；`--record-content`
-  开启正文并经脱敏）；`--log-level <debug|info|warn|error>` JSON 日志到 stderr。
+  开启正文并经脱敏）；`--data-dir <dir>` 事件元数据入 SQLite（默认关；正文永不入，
+  双 serve 同目录会被拒绝）；`--log-level <debug|info|warn|error>` JSON 日志到 stderr。
 
 ## 开发
 

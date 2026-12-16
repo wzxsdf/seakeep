@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -347,28 +346,53 @@ func TestStoreBench_Write100K(t *testing.T) {
 		t.Skip("验收 1 基准：SEAKEEP_STOREBENCH=1 时运行（docs/tasks/T2.2.md 方法节）")
 	}
 	dir := t.TempDir()
-	st := testStore(t, dir, nil) // 全默认：批量 500 / 200ms / 队列 1024
+	// 队列给足余量（n + 余量）：Handle 非阻塞是总线契约（发布者快于写者→按设计
+	// 丢弃），基准要量「写路径持续吞吐」就必须零丢弃——首版默认队列 1024 实测
+	// 丢 98476/100000（计数账目自洽，但量不出写吞吐）。
 	const n = 100000
+	st := testStore(t, dir, func(c *Config) { c.QueueSize = n + 1024 })
 
 	start := time.Now()
 	for i := 1; i <= n; i++ {
 		st.Handle(ev(i % 100000))
 	}
-	// 等全部落盘：轮询行数到 n
+	// 等全部落盘。写者固有速度 = 单批 INSERT 时延（本机 modernc 纯 Go 实测
+	// ~370ms/500 行批 → 200 批 ≈ 74s）——通用 waitUntil 的 3s 截止对基准级时长
+	// 太短（首版误判「写者未消化完」的根因：Fatalf 后 cleanup 的 Close 排空
+	// 才是剩余耗时的主体）。基准用长截止轮询，读侧只在低频窗口探测。
+	flushDone := func() int {
+		st.latMu.Lock()
+		defer st.latMu.Unlock()
+		return len(st.flushLatencies)
+	}
+	dl := time.Now().Add(180 * time.Second)
+	for time.Now().Before(dl) && flushDone() < n/500 {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got := flushDone(); got < n/500 {
+		t.Fatalf("写者未消化完队列：flush 批次=%d dropped=%d", got, st.Dropped())
+	}
 	db := openDB(t, dir)
-	if !waitUntil(func() bool { return rowCount(t, db) == n }) {
-		t.Fatalf("10 万条未全部落盘：rows=%d dropped=%d", rowCount(t, db), st.Dropped())
+	dl2 := time.Now().Add(60 * time.Second)
+	for time.Now().Before(dl2) && rowCount(t, db) != n {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got := rowCount(t, db); got != n {
+		t.Fatalf("10 万条未全部落盘：rows=%d dropped=%d", got, st.Dropped())
 	}
 	elapsed := time.Since(start)
 	if d := st.Dropped(); d != 0 {
 		t.Fatalf("基准路径不应丢弃，Dropped=%d", d)
 	}
-	var mu sync.Mutex
 	// 写延迟分位数：flush() 内建记录每次批量事务的落盘时延（store_dropped 同级的
 	// 观测面），此处取 p50/p95/p99 入证据节。
-	mu.Lock()
+	var jm string
+	if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&jm); err != nil {
+		t.Fatalf("journal_mode: %v", err)
+	}
+	st.latMu.Lock()
 	ls := append([]time.Duration(nil), st.flushLatencies...)
-	mu.Unlock()
+	st.latMu.Unlock()
 	if len(ls) == 0 {
 		t.Fatal("无 flush 时延记录")
 	}
@@ -378,8 +402,9 @@ func TestStoreBench_Write100K(t *testing.T) {
 		return sorted[int(float64(len(sorted)-1)*p)]
 	}
 	throughput := float64(n) / elapsed.Seconds()
-	t.Logf("10 万条写入 总耗时=%v 吞吐=%.0f 行/秒 flush 批次=%d 批规模=%.0f 行",
-		elapsed, throughput, len(ls), float64(n)/float64(len(ls)))
+	t.Logf("10 万条写入 总耗时=%v 吞吐=%.0f 行/秒 flush 批次=%d 批规模=%.0f 行 队列=%d",
+		elapsed, throughput, len(ls), float64(n)/float64(len(ls)), n+1024)
 	t.Logf("单批落盘时延 p50=%v p95=%v p99=%v max=%v",
 		pct(0.5), pct(0.95), pct(0.99), pct(1.0))
+	t.Logf("journal_mode=%s（WAL + synchronous=NORMAL；modernc 纯 Go 驱动 + Windows）", jm)
 }

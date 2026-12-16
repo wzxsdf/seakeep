@@ -701,7 +701,7 @@ func TestServe_DataDirWritesRows(t *testing.T) {
 		for i, v := range vals {
 			raw.WriteString(cols[i])
 			raw.WriteString("=")
-			raw.WriteString(fmt.Sprintf("%v", *(v.(*any))))
+			fmt.Fprintf(&raw, "%v", *(v.(*any)))
 			raw.WriteString("\n")
 		}
 	}
