@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,6 +128,11 @@ func TestStore_BatchFlushByTime(t *testing.T) {
 func TestStore_QueueFullDropsExactly(t *testing.T) {
 	dir := t.TempDir()
 	gate := make(chan struct{})
+	// gate 必须恰关一次；断言失败路径（Fatalf → cleanup Close）下写者还卡在
+	// flushHook——gate 若不关，Close 挂死到包超时（审查 nit-1 实测挂死形态）。
+	// defer 兜底保证任何退出路径都先放行写者，cleanup 快红。
+	var gateOnce sync.Once
+	defer gateOnce.Do(func() { close(gate) })
 	hookGot := make(chan struct{}, 1)
 	st := testStore(t, dir, func(c *Config) {
 		c.BatchSize = 1
@@ -150,7 +156,7 @@ func TestStore_QueueFullDropsExactly(t *testing.T) {
 		t.Fatalf("Dropped = %d，期望精确 1", dropped)
 	}
 
-	close(gate) // 放行：3 行全部落盘
+	gateOnce.Do(func() { close(gate) }) // 放行：3 行全部落盘
 	db := openDB(t, dir)
 	if !waitUntil(func() bool { return rowCount(t, db) == 3 }) {
 		t.Fatalf("放行后应落盘 3 行，实际 %d", rowCount(t, db))
@@ -407,4 +413,47 @@ func TestStoreBench_Write100K(t *testing.T) {
 	t.Logf("单批落盘时延 p50=%v p95=%v p99=%v max=%v",
 		pct(0.5), pct(0.95), pct(0.99), pct(1.0))
 	t.Logf("journal_mode=%s（WAL + synchronous=NORMAL；modernc 纯 Go 驱动 + Windows）", jm)
+}
+
+// TestStore_BatchSizeOverLimitRejected（审查 nit-2）：BatchSize 超过 SQLite 变量
+// 上限换算的安全行数时，装配期显式拒绝——而不是让每批 INSERT 必败后静默计丢弃。
+func TestStore_BatchSizeOverLimitRejected(t *testing.T) {
+	_, err := New(Config{Dir: t.TempDir(), Now: time.Now, BatchSize: maxBatchRows + 1})
+	if err == nil {
+		t.Fatal("超限 BatchSize 应装配期报错")
+	}
+	if !strings.Contains(err.Error(), "安全上限") {
+		t.Fatalf("错误信息应说明上限依据: %v", err)
+	}
+	// 边界内可用
+	st, err := New(Config{Dir: t.TempDir(), Now: time.Now, BatchSize: maxBatchRows})
+	if err != nil {
+		t.Fatalf("上限值应可装配: %v", err)
+	}
+	_ = st.Close()
+}
+
+// TestStore_FlushLatencyBounded（审查 minor-1）：flush 时延样本有界（AGENTS 禁
+// 无上限缓冲）。走「写失败快速返回」路径灌样本——DROP 表后每批 INSERT 立即失败
+// （仍记录时延），批量灌 9000 个事件远超上界，断言样本数封顶。
+func TestStore_FlushLatencyBounded(t *testing.T) {
+	dir := t.TempDir()
+	st := testStore(t, dir, func(c *Config) { c.BatchSize = 1; c.FlushInterval = time.Hour })
+	if _, err := st.db.Exec(`DROP TABLE requests`); err != nil {
+		t.Fatalf("DROP: %v", err)
+	}
+	const n = 9000
+	for i := 0; i < n; i++ {
+		st.Handle(ev(i))
+	}
+	// 全部被消费：消费数 = 落批数（每批 1）且写失败全计丢弃
+	if !waitUntil(func() bool { return st.Dropped() == n }) {
+		t.Fatalf("灌样未全部消费：Dropped=%d", st.Dropped())
+	}
+	st.latMu.Lock()
+	got := len(st.flushLatencies)
+	st.latMu.Unlock()
+	if got == 0 || got > maxFlushSamples {
+		t.Fatalf("flush 时延样本数 = %d，应 >0 且 ≤ %d（有界）", got, maxFlushSamples)
+	}
 }

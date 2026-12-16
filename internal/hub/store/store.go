@@ -22,6 +22,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	_ "modernc.org/sqlite" // 注册 sqlite 驱动：sql.Open("sqlite",…) 依赖 init 副作用——
+	// 只在测试文件 blank import 时生产二进制启动即死（T2.2 审查 critical-1，真实冒烟实测）
+
 	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
 
@@ -63,7 +66,9 @@ type Store struct {
 	dropped atomic.Int64
 
 	latMu sync.Mutex
-	// flushLatencies 记录每次批量事务的落盘时延（观测面：验收 1 分位数从这里取）。
+	// flushLatencies 记录最近批量事务的落盘时延（观测面：验收 1 分位数从这里取）。
+	// 有界（maxFlushSamples，超限保尾半）——AGENTS 禁无上限缓冲；分位数取最近
+	// 样本与全量语义等价。
 	flushLatencies []time.Duration
 
 	// flushHook 在每次 flush 开始处回调（测试用：钉住写者制造确定性丢弃；
@@ -85,6 +90,9 @@ func New(cfg Config) (*Store, error) {
 	}
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = defaultBatchSize
+	}
+	if cfg.BatchSize > maxBatchRows {
+		return nil, fmt.Errorf("store: BatchSize %d 超过安全上限 %d（SQLite 变量上限 32766 / 每行 %d 个占位符）——超限批次 INSERT 必败并静默计丢弃，装配期显式拒绝", cfg.BatchSize, maxBatchRows, colsPerRow)
 	}
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = defaultFlushInterval
@@ -270,7 +278,15 @@ var insertColumns = []string{
 	"client_request_id", "traceparent",
 }
 
+// colsPerRow 是每行 INSERT 的占位符数（= len(insertColumns)，注释即契约）。
 const colsPerRow = 25
+
+// maxBatchRows 是批量行数的安全上限：SQLite 变量上限 32766 / colsPerRow。
+// 超限时每批 INSERT 必败（too many terms），New 装配期显式拒绝（审查 nit-2）。
+const maxBatchRows = 32766 / colsPerRow
+
+// maxFlushSamples 是 flush 时延样本的保留上界（超限截为尾半，均摊 O(1)）。
+const maxFlushSamples = 4096
 
 // flush 落一批。时延记录是观测面（验收 1）；写失败弃批并计数（自愈，record 先例）。
 func (s *Store) flush(batch []telemetry.Event) {
@@ -282,6 +298,9 @@ func (s *Store) flush(batch []telemetry.Event) {
 	d := time.Since(start)
 	s.latMu.Lock()
 	s.flushLatencies = append(s.flushLatencies, d)
+	if len(s.flushLatencies) > maxFlushSamples {
+		s.flushLatencies = append(s.flushLatencies[:0], s.flushLatencies[len(s.flushLatencies)-maxFlushSamples/2:]...)
+	}
 	s.latMu.Unlock()
 	if err != nil {
 		s.dropped.Add(int64(len(batch)))

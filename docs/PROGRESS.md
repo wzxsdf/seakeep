@@ -11,7 +11,7 @@
 
 ## 一句话状态
 
-**M2 进行中（2/5）**：T2.1 遥测底座 ✅ done（2026-12-15，PR #17 → `4f22fae`）；**T2.2 存储实现完成待审（分支 t/T2.2-store）**——SQLite schema v1 + 迁移器（占位 v2 升级验证）、单写者批量（500 行/200ms）、claim.db 独占哨兵（双 serve 清晰报错）、WAL 强杀恢复、保留期 14 天、10 万条基准 1352 行/秒（p99 批时延 413ms，瓶颈=modernc 纯 Go INSERT 本身）；serve `--data-dir`（默认关）；**红阶段测试独立成提交**（nit-1 流程先例首兑现）。——有界总线（永不阻塞/丢弃精确）、7 指标 + `/metrics`、slog JSON 日志、core FirstByte、双路口径（录制同步/遥测走总线）；一轮 Request changes 处置后合并（critical-1 gate 化重写、major-1 白名单补 2 行、minor-1/2 数字更正入 gotchas）。M1 ✅ 完成待人打 tag `v0.1`。下一步 **T2.2 存储**。
+**M2 进行中（2/5）**：T2.1 遥测底座 ✅ done（2026-12-15，PR #17 → `4f22fae`）；**T2.2 存储实现完成待审（分支 t/T2.2-store）**——SQLite schema v1 + 迁移器（占位 v2 升级验证）、单写者批量（500 行/200ms）、claim.db 独占哨兵（双 serve 清晰报错）、WAL 强杀恢复、保留期 14 天、10 万条基准 1352 行/秒（p99 批时延 413ms，瓶颈=modernc 纯 Go INSERT 本身）；serve `--data-dir`（默认关）；**红阶段测试独立成提交**（nit-1 流程先例首兑现）。下一步 **T2.3 查询与 CLI**（T2.2 合并后）。——有界总线（永不阻塞/丢弃精确）、7 指标 + `/metrics`、slog JSON 日志、core FirstByte、双路口径（录制同步/遥测走总线）；一轮 Request changes 处置后合并（critical-1 gate 化重写、major-1 白名单补 2 行、minor-1/2 数字更正入 gotchas）。M1 ✅ 完成待人打 tag `v0.1`。
 
 ## 现在该做什么（照着做即可）
 
