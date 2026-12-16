@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
@@ -630,5 +634,95 @@ func TestServe_LogLevelFlagAndValidation(t *testing.T) {
 	if _, _, err := assembleServe(ServeOptions{
 		Listen: "127.0.0.1:8787", Upstream: "http://127.0.0.1:1", LogLevel: "loud"}); err == nil {
 		t.Fatal("非法 log-level 应装配期报错")
+	}
+}
+
+// ---- T2.2：--data-dir 存储接线 ----
+
+// TestServe_DataDirWritesRows：装配 --data-dir 后真实请求落库（requests 一行），
+// 关闭后数据仍在（Close 排空）。
+func TestServe_DataDirWritesRows(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+
+	h, closer, err := assembleServe(ServeOptions{
+		Listen: "127.0.0.1:8787", Upstream: up.URL, DataDir: dir})
+	if err != nil {
+		t.Fatalf("assembleServe: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	resp, err := http.Post(ts.URL+"/v1/messages?beta=true", "application/json",
+		strings.NewReader(serveSentinelBody))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	ts.Close()
+	if err := closer.Close(); err != nil {
+		t.Fatalf("closer: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, "seakeep.db")+"?_pragma=query_only(1)")
+	if err != nil {
+		t.Fatalf("开库: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var n, status int64
+	var model string
+	if !serveWaitUntil(func() bool {
+		return db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(status),0), COALESCE(MAX(model),'') FROM requests`).Scan(&n, &status, &model) == nil && n == 1
+	}) {
+		t.Fatalf("data-dir 未落请求行：n=%d", n)
+	}
+	if status != 200 || model != "claude-sonnet-4-5" {
+		t.Fatalf("落库字段不符: status=%d model=%q", status, model)
+	}
+	// 哨兵正文不得入库（ADR-0009：默认只存元数据）
+	var raw strings.Builder
+	rows, err := db.Query(`SELECT * FROM requests`)
+	if err != nil {
+		t.Fatalf("SELECT: %v", err)
+	}
+	cols, _ := rows.Columns()
+	vals := make([]any, len(cols))
+	for i := range vals {
+		vals[i] = new(any)
+	}
+	for rows.Next() {
+		if err := rows.Scan(vals...); err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		for i, v := range vals {
+			raw.WriteString(cols[i])
+			raw.WriteString("=")
+			fmt.Fprintf(&raw, "%v", *(v.(*any)))
+			raw.WriteString("\n")
+		}
+	}
+	_ = rows.Close()
+	if strings.Contains(raw.String(), "SENTINEL") {
+		t.Fatalf("哨兵正文泄进库（ADR-0009 违约）:\n%s", raw.String())
+	}
+}
+
+// TestServe_DataDirFlag：--data-dir flag 存在且默认空（不落库）。
+func TestServe_DataDirFlag(t *testing.T) {
+	root := NewRoot()
+	serve, _, err := root.Find([]string{"serve"})
+	if err != nil {
+		t.Fatalf("找不到 serve 子命令: %v", err)
+	}
+	f := serve.Flags().Lookup("data-dir")
+	if f == nil {
+		t.Fatal("缺 flag --data-dir")
+	}
+	if f.DefValue != "" {
+		t.Fatalf("--data-dir 默认 = %q, want 空（默认不落库）", f.DefValue)
 	}
 }
