@@ -107,7 +107,7 @@ func New(cfg Config) (*Store, error) {
 		done:    make(chan struct{}),
 	}
 
-	dbPath := filepath.Join(cfg.Dir, "seakeep.db")
+	dbPath := filepath.Join(cfg.Dir, dbName)
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("store: 打开 %s: %w", dbPath, err)

@@ -30,6 +30,10 @@ func NewRoot() *cobra.Command {
 	}
 	root.AddCommand(
 		newServeCmd(),
+		newUsageCmd(),
+		newRequestsCmd(),
+		newFailuresCmd(),
+		newRequestCmd(),
 		newChaosCmd(),
 		newMockCmd(),
 		newLabCmd(),
