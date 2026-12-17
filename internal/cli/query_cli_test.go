@@ -20,8 +20,11 @@ import (
 	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
 
-// cliNow 是本测试文件的固定「现在」：事件时间与窗口锚定同一时刻（跨日样本可控）。
-var cliNow = time.Now()
+// cliNow 是本测试文件的固定「现在」（store 侧 qNow 同款手法）：事件时间与窗口
+// 锚定同一时刻（跨日样本可控）。必须固定——首版用 time.Now()，00:00–03:00 跑时
+// -1h/-30m 的事件锚点落进「昨天」，days:1 窗口 0 行必红（T2.3 审查 critical-1，
+// 挂钟坑第 3 次复发，见 gotchas）。
+var cliNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
 
 func cliDayMidnight(offsetDays int) time.Time {
 	mid := time.Date(cliNow.Year(), cliNow.Month(), cliNow.Day(), 0, 0, 0, 0, time.Local)

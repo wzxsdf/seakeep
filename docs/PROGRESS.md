@@ -81,6 +81,8 @@
 - **T1.6 审查 nit-1（挂账）**：契约测试复用同包行为测试文件的 10 个 helper（`mustURL`/`startProxy`/`newCaptureUpstream`/`sseFrame`/`readFrameArrivals` 等），行为层重构获授权、会连带契约层编译失败 → ✅ 已随 T2.1 兑现：11 个跨文件 helper 抽到中立文件 `testing_helpers_test.go`（纯移动，§8.3 披露）
 - **T2.1 审查 nit-1（流程先例，2026-12-15 采纳）**：红阶段测试独立提交（T1.4–T1.7b 先例）——T2.1 测试与实现同提交致红证据不可由提交史复核，**T2.2 起恢复**
 - count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
+- **T2.3 审查 nit-1（挂账，归 T2.4+ 顺手）**：QueryUsage 的聚合与时延是两条独立 SQL（各自 WAL 快照），窗口边界毫秒级并发写入时结果可能相差个别行——严格一致用单个只读事务包住；个人流量无实际影响
+- T2.3 审查 nit-2：usage/failures 的 --days 无上界（--days 100000 语义只是「since 很早」，保留期已清理，无害）——已记录，无需处理
 
 ## 排期位置与保险
 
