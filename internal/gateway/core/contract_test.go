@@ -99,14 +99,25 @@ func TestContract_C1_PathAndQueryVerbatim(t *testing.T) {
 }
 
 // TestContract_C2_StreamNotBuffered（C2）：帧间隔 50 ms 产出，客户端逐帧在
-// 5 ms 内收到——网关攒批即违约（Claude Code 会卡住不动）。
+// 一个帧间隔内收到、相邻到达保持交错——网关攒批即违约（Claude Code 会卡住不动）。
+//
+// 失败线为什么与帧间隔挂钩而不用绝对毫秒：CI 共享 runner 的调度噪声实测能把
+// 首帧滞后推到 7 ms（2026-12-16 macos CI 红过一次：7.07 ms > 5 ms——网关没缓冲，
+// 是宿主慢；绝对小阈值把噪声当违约，本仓库时间敏感家族第 4 例）。攒批的滞后
+// 量级是「帧间隔」（batch-2 滞 ≥1 个间隔、攒到底滞 (n-1) 个间隔），以一个帧
+// 间隔为失败线：真流式（本地 20 轮实测 max 1.2 ms / CI ≤7 ms）余量 ≥7 倍，
+// 两类攒批全拦。交错线取帧间隔的 1/5：并批到达的相邻间隔塌到亚毫秒，误报需要
+// 「只停一帧、下一帧准时」的 ≥40 ms 差分停顿，比绝对滞后误报更罕见。
 func TestContract_C2_StreamNotBuffered(t *testing.T) {
-	const n = 6
+	const (
+		n   = 6
+		gap = 50 * time.Millisecond // 帧间隔：滞后/交错两条失败线都由它推导
+	)
 	frames := make([][]byte, n)
 	for i := range frames {
 		frames[i] = sseFrame("content_block_delta", fmt.Sprintf(`{"index":0,"delta":{"type":"text_delta","text":"c%d"}}`, i))
 	}
-	up, produced, done := newEventStreamUpstream(t, frames, 50*time.Millisecond)
+	up, produced, done := newEventStreamUpstream(t, frames, gap)
 	proxyTS, _, _, _ := startPumpProxy(t, mustURL(t, up.URL))
 
 	arrived := readFrameArrivals(t, proxyTS.URL, n)
@@ -116,8 +127,13 @@ func TestContract_C2_StreamNotBuffered(t *testing.T) {
 		t.Fatalf("帧计数不符: 客户端 %d / 上游 %d, want %d", len(arrived), len(producedAt), n)
 	}
 	for i := 0; i < n; i++ {
-		if lag := arrived[i].Sub(producedAt[i]); lag > 5*time.Millisecond {
-			t.Fatalf("帧 %d 到达滞后 %v > 5 ms——网关在缓冲流（C2 违约）", i, lag)
+		if lag := arrived[i].Sub(producedAt[i]); lag >= gap {
+			t.Fatalf("帧 %d 到达滞后 %v ≥ 一个帧间隔 %v——网关在攒批流（C2 违约）", i, lag, gap)
+		}
+		if i > 0 {
+			if s := arrived[i].Sub(arrived[i-1]); s < gap/5 {
+				t.Fatalf("帧 %d 与前一帧到达间隔 %v < 帧间隔 1/5 %v——到达并批，网关在攒批流（C2 违约）", i, s, gap/5)
+			}
 		}
 	}
 }
