@@ -7,26 +7,32 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-20（**T2.3 ✅ done（PR #19 → `a3955a2`）**——M2 3/5；下一任务 T2.4 关联键与计价，任务包已代笔待批准）
+> 最后更新：2026-12-20（**T2.4a 实现完成、停在拍板**——代码/测试/基准/冒烟全过，只差两处既有测试
+> 的 §8.3 追加批准；分支 `t/T2.4a-keys-usage` 六个提交未推、PR 未开）
 
 ## 一句话状态
 
 **M2 进行中（3/5）**：T2.1 遥测底座 ✅（PR #17 → `4f22fae`）、T2.2 存储 ✅（PR #18 → `f6b1a6a`）、
 **T2.3 查询与 CLI ✅（2026-12-17，PR #19 → `a3955a2`；一轮 Request changes（critical-1 测试挂钟）处置后合并）**
 ——`seakeep usage` / `requests` / `failures` / `request` 四命令可查 SQLite（WAL 并发读，serve 不必停）。
-**下一步 T2.4 关联键与计价**：任务包已代笔（`docs/tasks/T2.4.md`，状态 drafted）待人批准——建议拆
-a（关联键与真实 usage 入库）/ b（计价）两段。M1 ✅ done，tag `v0.1` 已打。
+**T2.4a 关联键与真实 usage 入库 🔧 实现完成、待人一处拍板**：分支 `t/T2.4a-keys-usage`（红 `7c39e4a`
+→ 绿 `daabf99` → README / 证据 / lint 收尾，HEAD `9371ea1`，未推）；10 万条写入 1352 → 37.6k–48.7k
+行/秒；真实二进制冒烟两场景（关联键 / usage / tool_use 回链；v1 旧库升级）全对。
+**唯一拦路**：生产 v2 进清单后 `TestMigrate_UpgradeToPlaceholderV2` 与 `TestMigrate_ReopenViaMigrateOnlyRunsNew`
+两个既有测试实测红（任务包初判「不受影响」有误）——改法待 §8.3 追加批准，故 `make check` 未跑完、PR 未开。
+T2.4b 计价待 a 合并后另给计划。M1 ✅ done，tag `v0.1` 已打。
 
 ## 现在该做什么（照着做即可）
 
-1. 读 `docs/tasks/T2.4.md`（已代笔）与实现会话给出的 ≤ 15 行计划，**批准或调整**。待你拍板的三处：
-   ① 拆 T2.4a / T2.4b 两段（T1.2 拆 PR 先例）；② T2.4a 要改两个既有迁移测试的版本断言（手册 §8.3，
-   须获批准）；③ 会话标识的回退链口径（请求头 → `metadata.session_id` → `metadata.user_id`）。
-2. 确认计划后开工 T2.4a（实现会话继续，或新开会话粘贴下方启动指令；红提交独立、真实二进制冒烟
-   固定节——两条流程先例）。
-3. PR 开出后回填审查模板 PR 号，合并前审查照旧；T2.4a 合并后再给 T2.4b 计划。
+1. **拍板一处**（手册 §8.3）：批准改 `TestMigrate_UpgradeToPlaceholderV2` / `TestMigrate_ReopenViaMigrateOnlyRunsNew`
+   ——各一行，把第一步基线 `migrate(db, productionMigrations())` 改为 `migrate(db, productionMigrations()[:1])`
+   （显式「只到 v1」，其余场景与断言不动）。依据与备选见 `docs/tasks/T2.4.md` 的「§8.3 披露」。
+2. 批准后收尾（实现会话继续，或新开会话粘贴下方启动指令）：改两处 → `make check` 全绿（已预演：
+   套用该改法后测试门全绿、lint 0 issues）→ 开 PR（base: main，描述含完整 `make check` 输出与
+   「真实二进制冒烟」固定节）→ 回填审查模板 PR 号。
+3. PR 开出后合并前审查照旧；T2.4a 合并后再给 T2.4b 计划。
 
-### 启动指令（当前任务：T2.4a 关联键与真实 usage 入库——任务包待批准）
+### 启动指令（当前任务：T2.4a 收尾——改两处既有测试（已获批）→ make check → 开 PR）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -38,12 +44,14 @@ a（关联键与真实 usage 入库）/ b（计价）两段。M1 ✅ done，tag 
    docs/01-设计构想.md 的 §8.2（关联键）与 §5（Usage 结构）；
    docs/facts.md 的 2026-12-14 取证行；真实 usage 形态见 testdata/golden/glm53-*.sse
 
-本次只做 T2.4a（关联键与真实 usage 入库）。在分支 t/T2.4a-keys-usage 上工作。按手册的任务生命周期
-执行：先给不超过 15 行的实现计划，等我确认后再写代码。测试先行（红阶段测试独立成提交——流程先例）。
-需要修改既有测试的（TestMigrate_FreshCreatesV1 / TestMigrate_ReopenIdempotent 的版本断言）必须在
-计划里单列并获批准（手册 §8.3）。完成后运行 make check，把完整输出原样贴在 PR 描述里，然后开 PR
-（base: main）。PR 描述必须有「真实二进制冒烟」固定节。会话结束前：更新任务包「进度笔记」，
-并刷新 docs/PROGRESS.md。
+T2.4a 的实现已全部完成并提交在分支 t/T2.4a-keys-usage 上（先 git checkout 该分支；红/绿/冒烟/基准
+都在任务包证据节，不要重做）。本次只做收尾：
+1. 人已批准的 §8.3 改动：internal/hub/store/migrate_test.go 的
+   TestMigrate_UpgradeToPlaceholderV2 与 TestMigrate_ReopenViaMigrateOnlyRunsNew，各把第一步基线
+   migrate(db, productionMigrations()) 改为 migrate(db, productionMigrations()[:1])——其余一行不动；
+2. 运行 make check，把完整输出原样贴在 PR 描述里，然后开 PR（base: main）并推分支。PR 描述必须有
+   「真实二进制冒烟」固定节（任务包证据节里有现成输出）与 §8.3 披露（四个既有测试的改动）。
+不要合并 PR（合并只由人完成）。会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
 ### 审查与对抗（合并前做，任务号跟随当前任务：T2.4a → PR 号开出后回填）
@@ -89,6 +97,7 @@ a（关联键与真实 usage 入库）/ b（计价）两段。M1 ✅ done，tag 
 | T2.1 遥测底座 | ✅ done | PR #17 已合并（2026-12-15 → `4f22fae`，merge 非 squash）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli 74.7%，实现 **+504/−47**；审查：一轮 Request changes → 处置 `326df00`（critical-1 gate 化重写 `-race -count=30` 0 败 + CI 四门全绿、major-1 白名单补 prometheus/common + client_model、minor-1/2 数字更正入 gotchas、nit-1 采纳为流程先例、nit-2 留观察、nit-3 随 critical 消除）；**挂账兑现 2 件**（T1.6 nit-1 helper 抽 `testing_helpers_test.go` 纯移动 §8.3 披露、T1.7 复审 nit 截断标记按脱敏后长度两方向回归）；冒烟（真实二进制 + mock：200 流 / 502 两路径）全对 |
 | T2.2 存储 | ✅ done | PR #18 已合并（2026-12-16 → `f6b1a6a`，merge）：`internal/hub/store`——schema_migrations 严格递增迁移器 + v1.sql 内嵌（requests 一表 + §8.2 关联键列可空备好 + 三索引；范围裁剪显式记录）；单写者批量 500 行/200ms；claim.db BEGIN EXCLUSIVE 独占哨兵（双 serve 第二进程 300ms 内清晰报错，OS 锁随进程死亡自动释放）；WAL + synchronous=NORMAL；保留期 14 天（开库 + 每小时）；Handle 有界入队丢弃计数；serve `--data-dir`（默认关，closer 顺序 bus→store）；覆盖率 store **84.2%**；四验收全过（10 万条 1352 行/秒 p99 批时延 413ms 入证据节、强杀 WAL 恢复、双 serve、占位 v2 升级）；**红阶段测试独立成提交（nit-1 先例首兑现）**；脚手架/时序缺陷 5 处实测修复（任务包证据节）；审查：一轮 Request changes → 处置 `ead47f0`（**critical-1 生产二进制 sqlite 驱动未注册 `--data-dir` 即死**——门禁盲区：测试自 import 驱动+交叉编译不运行+本 PR 缺真实冒烟节，修复后三步冒烟复验；minor-1 时延样本封顶 4096、nit-1 gate sync.Once 兜底快红、nit-2 BatchSize 上限 1310 装配期拒绝、nit-3 看板文案）；「真实二进制冒烟」恢复为 PR 固定节（先例回填） |
 | T2.3 查询与 CLI | ✅ done | PR #19 已合并（2026-12-17 → `a3955a2`，merge）：store 读侧 `queries.go`——OpenReadOnly（os.Stat 防只读静默建空库）+ 四查询具名 SQL 常量（EXPLAIN 断言引用同源常量防漂移）+ 失败口径集中一处（status>=400 或 =0）+ 分位数内存排序（诚实局限）；cli 四子命令（本地自然日窗口含今日、表格/`--json` 双形态、tabwriter stdlib 零新依赖、request 未找到 exit=1）；failures 经 `INDEXED BY` 钉走 `idx_requests_status`（优化器自由选择倾向 ts 索引，探针实证；TEMP B 树排序代价可接受）；实现 **+493 −2**、红提交独立（`fc88108` +590）；真实冒烟固定节：serve 不停六次查询 exit=0（WAL 并发读）、时区偏移诚实标注；审查：一轮 Request changes → 处置 `928b902`（**critical-1 cli 测试包级挂钟**——每日 00:00–03:00 days:1 窗口必红，审查者三次独立复现；同 PR 的 store 侧固定时钟做对了、cli 侧没照抄，挂钟坑第 3 次复发入 gotchas；变异 M1/M2 双双被抓——防漂移机制经对抗实证；nit-1/nit-2 记挂账） |
+| T2.4a 关联键与真实 usage 入库 | 🔧 实现完成，**停在一处 §8.3 拍板** | 分支 `t/T2.4a-keys-usage`（未推、PR 未开）：红 `7c39e4a`（四包编译红）→ 绿 `daabf99`（实现 ≈ +710/−75）；协议层 `ResponseFacts`（只解析三类事件不累积正文）+ 非流式 `ParseResponse`；core `RequestInfo` 增上游 request-id / usage / tool_use；迁移 **v2**（requests 加 7 列 + `tool_uses` 表，回链首个携带者胜出）；插入改单事务逐行预编译——10 万条 **1352 → 37.6k–48.7k 行/秒**、批 p99 413 → 35–80ms；会话键三级回退 + `session_source`；`request <id>` 显示新字段；fuzz 172 万次 0 失败；真实冒烟两场景全对（含 v1 旧库升级）。**唯一拦路**：两个占位迁移测试被生产 v2 波及（任务包初判有误），改法待人批准 |
 
 ## 挂账与待决
 
