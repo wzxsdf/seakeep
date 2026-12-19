@@ -9,6 +9,8 @@
 | 日期 | 事实 | 来源 |
 | 2026-12-14 | 真实 Claude Code（GLM/BigModel 上游）经网关时**发送** `x-claude-code-session-id`（UUID 格式）、**不发送** `x-client-request-id` 与 `x-claude-code-prompt-id`（OTel 未开启，无 `traceparent`）；请求路径 `/v1/messages?beta=true`，流式响应 `text/event-stream; charset=utf-8` 原样透传 | T1.8 录制取证（testdata/golden 同源录制，7 请求） |
 | 2026-12-14 | 智谱 BigModel 的 Anthropic 兼容端点在 403 时返回**非标准信封** `{"error":{"type":"forbidden","message":"…"}}`（无 Anthropic 的 `{"type":"error","error":{…}}` 外层）——C7「错误体原样透传」正是为这类上游差异设计，网关不包壳 | T1.8 录制取证（golden `bigmodel-403-forbidden-20261214.json`） |
+| 2026-12-20 | 智谱 BigModel 的 Anthropic 兼容端点（`glm-5.3`，流式）usage 的分布与官方不同：`message_start.usage` 为 `{"input_tokens": 0, "output_tokens": 0}`（输入不在首事件），真实用量到 `message_delta.usage` 才出现——`input_tokens`、`output_tokens`、`cache_read_input_tokens`，并带官方流事件没有的 `server_tool_use`、`service_tier` 字段；**没有** `cache_creation_input_tokens`，也没有 `cache_creation` 细分对象。事件序列 `message_start → ping → content_block_* … → message_delta → message_stop`（每流 1 个 ping）。含义：网关侧采集 usage 必须合并 `message_start` 与 `message_delta`（非零字段覆盖），且缓存写字段可能整体缺失（计价时按 0，不臆造）。非流式形态未取证 | T1.8 金样本复读（`testdata/golden/glm53-docsum-{short,long}-20261214.sse`，2 条真实流，人已批准入库） |
+| 2026-12-20 | 真实 Claude Code 请求体的 `metadata` 除 `user_id` 外还带独立字段：`session_id`（UUID）、`account_uuid`（样本中为空串）、`device_id`（64 位十六进制）、`cc_entrypoint`（样本值 `sdk-cli`）。**仅 1 个会话的观察，非官方契约**；`user_id` 在样本里已被人工脱敏，其内嵌格式本仓库未取证 | T1.8 金样本复读（`testdata/golden/claude-code-request-skeleton-20261214.json`） |
 
 | - | - | --- |
 | 2026-12-08 | 网关兼容性契约 C1–C14 全部条目（[01 §3](01-设计构想.md#3-规范性依据网关兼容性契约)） | code.claude.com《LLM gateway compatibility guide》 |
@@ -34,3 +36,4 @@
 8. MCP Go SDK Streamable HTTP handler 的确切 API。→ T5.5。
 9. 国内模型的 Anthropic 兼容端点在事件序列、usage、ping、`count_tokens` 上的实际差异。→ `check --direct` 的实测结果本身就是产出。
 10. 真实 Claude Code 能否以 `seakeep mock` 为上游正常运行。这是「真实客户端 + 假上游」零 token 成本端到端实验的前提。→ T3.11 的 E4 之前验证。
+11. 请求头 `x-claude-code-session-id` 与请求体 `metadata.session_id` 是否同值；`metadata.user_id` 的内嵌格式（社区说法为 `…_account_<uuid>_session_<uuid>`，未取证）。→ T2.4a：代码两级都取并用 `session_source` 标注来源，不依赖二者同值；同值比对需人的一次真实会话（录制行有头字段，`--record-content` 有 `metadata`）。
