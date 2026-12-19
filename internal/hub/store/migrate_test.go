@@ -38,11 +38,14 @@ func TestMigrate_FreshCreatesV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if v != 1 {
-		t.Fatalf("fresh 库版本 = %d, want 1", v)
+	// T2.4a（手册 §8.3，人已批准）：生产清单出现 v2 后 fresh 库落在清单最高版本——
+	// 断言由「== 1」改为「== 清单末项版本」；不删、不跳过、不改名。
+	want := productionMigrations()[len(productionMigrations())-1].id
+	if v != want {
+		t.Fatalf("fresh 库版本 = %d, want %d", v, want)
 	}
-	if got := schemaVersion(t, db); got != 1 {
-		t.Fatalf("schema_migrations 版本 = %d, want 1", got)
+	if got := schemaVersion(t, db); got != want {
+		t.Fatalf("schema_migrations 版本 = %d, want %d", got, want)
 	}
 	// requests 表存在且主键可用
 	if _, err := db.Exec(`INSERT INTO requests (req_id, ts) VALUES (1, 1)`); err != nil {
@@ -73,8 +76,10 @@ func TestMigrate_ReopenIdempotent(t *testing.T) {
 	if _, err := migrate(db, productionMigrations()); err != nil {
 		t.Fatalf("重复 migrate: %v", err)
 	}
-	if got := schemaVersion(t, db); got != 1 {
-		t.Fatalf("幂等后版本 = %d, want 1", got)
+	// T2.4a（§8.3 已批准）：同上，版本断言改为清单最高版本。
+	want := productionMigrations()[len(productionMigrations())-1].id
+	if got := schemaVersion(t, db); got != want {
+		t.Fatalf("幂等后版本 = %d, want %d", got, want)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&n); err != nil || n != 1 {
