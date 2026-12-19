@@ -68,17 +68,6 @@ func scanRow(t *testing.T, db *sql.DB, table string, where string, arg any, cols
 	return out
 }
 
-// asStr / asInt 把驱动返回值规范成可比较形式（TEXT → string，INTEGER → int64）。
-func asStr(v any) string {
-	s, _ := v.(string)
-	return s
-}
-
-func asInt(v any) int64 {
-	n, _ := v.(int64)
-	return n
-}
-
 // toolUseRow 是 tool_uses 表一行的断言视图。
 type toolUseRow struct {
 	requestID       int64 // 产出该 tool_use 的 requests.id
