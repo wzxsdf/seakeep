@@ -93,7 +93,9 @@ func TestMigrate_UpgradeToPlaceholderV2(t *testing.T) {
 	dir := t.TempDir()
 
 	db := openRaw(t, dir)
-	if _, err := migrate(db, productionMigrations()); err != nil {
+	// T2.4a（手册 §8.3，人已批准）：基线显式只到 v1——生产清单已含真实的 v2，若用完整
+	// 清单建库，下面注入的占位 v2（id 同为 2）会被按版本号跳过。
+	if _, err := migrate(db, productionMigrations()[:1]); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO requests (req_id, ts, model) VALUES (7, 7, 'glm-5.3')`); err != nil {
@@ -128,7 +130,8 @@ func TestMigrate_ReopenViaMigrateOnlyRunsNew(t *testing.T) {
 	// 模拟 Store 重开路径：同一 dir，先 v1 后 v1+v2——迁移器只跑新版本。
 	dir := t.TempDir()
 	db := openRaw(t, dir)
-	if _, err := migrate(db, productionMigrations()); err != nil {
+	// T2.4a（§8.3 已批准）：同上，基线显式只到 v1，注入的占位 v2 才会真正执行。
+	if _, err := migrate(db, productionMigrations()[:1]); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	_ = db.Close()
