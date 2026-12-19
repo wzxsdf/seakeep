@@ -340,3 +340,41 @@ func TestMigrate_UpgradeV1ToV2WithProduction(t *testing.T) {
 		t.Fatalf("重复升级: v=%d err=%v, want v=%d", got, err, want)
 	}
 }
+
+// TestInsertColumnsContract：列数契约——insertColumns / colsPerRow / eventArg 三处
+// 一体，任何一处漏改都会让占位符与参数个数对不上（整批 INSERT 必败、静默计丢弃）。
+// 这里直接钉住长度关系，并把全量事件逐列取值一遍（不 panic、不出 nil）。
+func TestInsertColumnsContract(t *testing.T) {
+	if len(insertColumns) != colsPerRow {
+		t.Fatalf("len(insertColumns) = %d, colsPerRow = %d（两处必须同步）", len(insertColumns), colsPerRow)
+	}
+	e := keyedEv(1, "a")
+	for c := 0; c < colsPerRow; c++ {
+		if eventArg(&e, c) == nil {
+			t.Errorf("列 %d（%s）取值为 nil——列映射漏了一项", c, insertColumns[c])
+		}
+	}
+	// 写入语句的占位符个数与列数一致
+	if got := strings.Count(insertStatement(), "?"); got != colsPerRow {
+		t.Fatalf("写入语句占位符 %d 个, want %d", got, colsPerRow)
+	}
+}
+
+// TestExplain_ToolUsesPlans：tool_uses 两条查询的走线断言（引用同源常量——
+// 查询改写而索引没跟上时这里立刻红；TestExplain_Plans 同款手法）。
+func TestExplain_ToolUsesPlans(t *testing.T) {
+	dir := t.TempDir()
+	seedQueryDB(t, dir, usageFixture())
+	db := mustOpenReadOnly(t, dir)
+	for _, tc := range []struct{ name, query, want string }{
+		{"产出侧走request索引", sqlToolUsesProduced, "idx_tool_uses_block"},
+		{"消费侧走result索引", sqlToolUsesConsumed, "idx_tool_uses_result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := explainPlan(t, db, tc.query, 1)
+			if !strings.Contains(plan, tc.want) {
+				t.Fatalf("走线断言失败：plan 不含 %q\nplan:\n%s", tc.want, plan)
+			}
+		})
+	}
+}

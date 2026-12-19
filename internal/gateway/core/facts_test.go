@@ -248,7 +248,7 @@ func TestHook_Facts_ZeroHookNoCollection(t *testing.T) {
 	up := factsUpstream(t, factsStreamFrames(), true)
 	proxyTS, p := startProxy(t, mustURL(t, up.URL))
 	_ = p // OnRequestDone 保持 nil
-	if got := readAllViaProxy(t, proxyTS.URL); !bytes.HasSuffix(got, []byte("message_stop")) {
-		t.Fatalf("零 hook 路径应照常转发完整流")
+	if got := readAllViaProxy(t, proxyTS.URL); !bytes.Equal(got, bytes.Join(factsStreamFrames(), nil)) {
+		t.Fatalf("零 hook 路径应照常转发完整流（逐字节）：%d vs %d 字节", len(got), len(bytes.Join(factsStreamFrames(), nil)))
 	}
 }

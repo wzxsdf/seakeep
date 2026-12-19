@@ -277,12 +277,12 @@ type StreamSummary struct {
 func (a *StreamAssembler) Observe(ev StreamEvent) {
 	switch ev.Kind {
 	case StreamMessageStart:
-		a.mergeUsage(ev.Usage)
+		mergeUsage(&a.usage, ev.Usage)
 	case StreamMessageDelta:
 		if ev.StopReason != "" {
 			a.stopReason = ev.StopReason
 		}
-		a.mergeUsage(ev.Usage)
+		mergeUsage(&a.usage, ev.Usage)
 	case StreamMessageStop:
 		a.sawStop = true
 	case StreamContentBlockStart:
@@ -340,22 +340,23 @@ func (a *StreamAssembler) Observe(ev StreamEvent) {
 }
 
 // mergeUsage 只用非零字段覆盖：message_start 与 message_delta 的 usage 都是
-// 「各自的累计值」，缺失字段不应抹掉先前事件的值。
-func (a *StreamAssembler) mergeUsage(u Usage) {
+// 「各自的累计值」，缺失字段不应抹掉先前事件的值。装配器与响应元事实采集
+// （response.go）共用这一条规则——包级函数即「同源」的落点。
+func mergeUsage(dst *Usage, u Usage) {
 	if u.InputTokens != 0 {
-		a.usage.InputTokens = u.InputTokens
+		dst.InputTokens = u.InputTokens
 	}
 	if u.OutputTokens != 0 {
-		a.usage.OutputTokens = u.OutputTokens
+		dst.OutputTokens = u.OutputTokens
 	}
 	if u.CacheReadTokens != 0 {
-		a.usage.CacheReadTokens = u.CacheReadTokens
+		dst.CacheReadTokens = u.CacheReadTokens
 	}
 	if u.CacheWrite5m != 0 {
-		a.usage.CacheWrite5m = u.CacheWrite5m
+		dst.CacheWrite5m = u.CacheWrite5m
 	}
 	if u.CacheWrite1h != 0 {
-		a.usage.CacheWrite1h = u.CacheWrite1h
+		dst.CacheWrite1h = u.CacheWrite1h
 	}
 }
 

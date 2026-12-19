@@ -5,6 +5,8 @@
 //   - 单次 attempt：自定义 Transport（连接超时、禁自动压缩、不跟随重定向）；
 //   - 流式泵：tee 读取 → sse 解析 → 事件回调，原始字节写客户端并立即 Flush；
 //     EOF 时核对是否见过上游的完成事件，否则标记 truncated，绝不伪造事件；
+//   - 响应元事实（T2.4a）：请求级 hook 路径上采集上游 request-id、真实 usage 与
+//     tool_use 身份进 RequestInfo——字节交付之后的旁路，解析失败不进 Err；
 //   - 管线装配：recover → trace → access-log → max-body → auth → parse →
 //     session → budget → ratelimit → route → retry[…] → telemetry taps。
 //

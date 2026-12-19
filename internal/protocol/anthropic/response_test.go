@@ -156,7 +156,7 @@ func TestResponseFacts_Stream_ToolUseCap(t *testing.T) {
 // TestParseResponse_NonStream：非流式响应整解一次——usage 与 tool_use 身份取到，
 // 正文（text / input）不进结果。
 func TestParseResponse_NonStream(t *testing.T) {
-	body := []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"glm-5.3","` +
+	body := []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"glm-5.3",` +
 		`"content":[{"type":"text","text":"正文不进事实"},{"type":"tool_use","id":"toolu_1","name":"get_weather",` +
 		`"input":{"city":"上海"}},{"type":"tool_use","id":"toolu_2","name":"read_file","input":{}}],` +
 		`"stop_reason":"tool_use","stop_sequence":null,` +
@@ -170,7 +170,8 @@ func TestParseResponse_NonStream(t *testing.T) {
 	if f.Usage != wantUsage {
 		t.Fatalf("usage 不符: %+v", f.Usage)
 	}
-	wantTools := []ToolUseRef{{0, "toolu_1", "get_weather"}, {1, "toolu_2", "read_file"}}
+	// Index 是块在 content 数组里的位置（文本块占 0）——与流式 content_block_start.index 同语义
+	wantTools := []ToolUseRef{{1, "toolu_1", "get_weather"}, {2, "toolu_2", "read_file"}}
 	if !reflect.DeepEqual(f.ToolUses, wantTools) {
 		t.Fatalf("tool_use 身份不符: %+v", f.ToolUses)
 	}
@@ -180,7 +181,7 @@ func TestParseResponse_NonStream(t *testing.T) {
 // 不是 JSON 对象的体报 ErrInvalidResponse（调用方忽略即可——转发不受影响）。
 func TestParseResponse_Shapes(t *testing.T) {
 	f, err := ParseResponse([]byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`))
-	if err != nil || f != (ResponseFacts{}) {
+	if err != nil || !reflect.DeepEqual(f, ResponseFacts{}) {
 		t.Fatalf("错误信封应得零事实且无错: %+v err=%v", f, err)
 	}
 	for name, body := range map[string][]byte{

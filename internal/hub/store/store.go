@@ -3,7 +3,8 @@ package store
 // Store：遥测事件的嵌入式存储（设计 §8.4 / ADR-0008 / ADR-0009）。
 //
 // 形态：Bus 的订阅者（Handle 入队，满则丢弃计数——不可协商项 3 与总线同款契约）；
-// 单写者 goroutine 批量落盘（BatchSize 行或 FlushInterval 先到先触发）；
+// 单写者 goroutine 攒批落盘（BatchSize 行或 FlushInterval 先到先触发），每批一个
+// 事务、逐行预编译 INSERT（T2.4a；见 insertBatch）；
 // WAL + synchronous=NORMAL（进程被杀不丢已提交事务，断电丢最近事务——如实记录）；
 // claim.db 独占哨兵（「一个 serve 拥有一个库」：第二个进程在启动期拿到清晰错误，
 // 验收 3；哨兵用独立小文件，与数据连接互不持锁）。
@@ -92,7 +93,7 @@ func New(cfg Config) (*Store, error) {
 		cfg.BatchSize = defaultBatchSize
 	}
 	if cfg.BatchSize > maxBatchRows {
-		return nil, fmt.Errorf("store: BatchSize %d 超过安全上限 %d（SQLite 变量上限 32766 / 每行 %d 个占位符）——超限批次 INSERT 必败并静默计丢弃，装配期显式拒绝", cfg.BatchSize, maxBatchRows, colsPerRow)
+		return nil, fmt.Errorf("store: BatchSize %d 超过安全上限 %d（按 SQLite 变量上限 32766 / 每行 %d 个参数换算；批次内存随 BatchSize 线性增长，上限保留为有界性护栏），装配期显式拒绝", cfg.BatchSize, maxBatchRows, colsPerRow)
 	}
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = defaultFlushInterval
@@ -268,21 +269,26 @@ func (s *Store) writer(q chan telemetry.Event) {
 	}
 }
 
-// insertColumns 与 v1.sql 的列一一对应（顺序敏感）；关联键列由 T2.4 填值，
-// v1 阶段恒为空串。
+// insertColumns 与 requests 表的列一一对应（顺序敏感；id 是自增 rowid，不在这里）：
+// 18 个 v1 事实列 + 7 个 v1 建好、T2.4a 起填值的 §8.2 关联键列 + 7 个 v2 列
+// （upstream_request_id / session_source / 真实 usage 五项）。
 var insertColumns = []string{
 	"req_id", "ts", "method", "path", "query", "model", "stream", "status",
 	"req_bytes", "resp_bytes", "resp_content_type", "est_input_tokens", "events",
 	"parse_errs", "truncated", "duration_ms", "first_byte_ns", "err",
 	"session_id", "agent_id", "parent_agent_id", "prompt_id", "request_class",
 	"client_request_id", "traceparent",
+	"upstream_request_id", "session_source",
+	"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens",
 }
 
-// colsPerRow 是每行 INSERT 的占位符数（= len(insertColumns)，注释即契约）。
-const colsPerRow = 25
+// colsPerRow 是每行 INSERT 的占位符数（= len(insertColumns)，注释即契约；
+// TestInsertColumnsContract 钉住）。
+const colsPerRow = 32
 
-// maxBatchRows 是批量行数的安全上限：SQLite 变量上限 32766 / colsPerRow。
-// 超限时每批 INSERT 必败（too many terms），New 装配期显式拒绝（审查 nit-2）。
+// maxBatchRows 是批大小的安全上限。T2.4a 改逐行预编译后单条语句不再触及 SQLite
+// 的变量上限，但批次内存随 BatchSize 线性增长——保留上限作为有界性护栏，数值
+// 仍按「变量上限 32766 / 每行参数数」换算（口径不变，T2.2 审查 nit-2 的落点）。
 const maxBatchRows = 32766 / colsPerRow
 
 // maxFlushSamples 是 flush 时延样本的保留上界（超限截为尾半，均摊 O(1)）。
@@ -307,34 +313,93 @@ func (s *Store) flush(batch []telemetry.Event) {
 	}
 }
 
-// insertBatch 在单事务内一次多行 INSERT（占位符按行数构造）。
+// tool_uses 的两条语句（常量：读侧 EXPLAIN 断言与写入共用同一份文本的出处）。
+const (
+	// sqlInsertToolUse 的 OR IGNORE：同一请求同一块只记一次（idx_tool_uses_block
+	// 唯一）——乱序流的重复 start 不至于让整批回滚。
+	sqlInsertToolUse    = `INSERT OR IGNORE INTO tool_uses (request_id, block_index, tool_use_id, tool_name) VALUES (?, ?, ?, ?)`
+	sqlLinkToolResult   = `UPDATE tool_uses SET result_request_id = ? WHERE tool_use_id = ? AND result_request_id = 0`
+	sqlDeleteToolUsesOf = `DELETE FROM tool_uses WHERE request_id IN (SELECT id FROM requests WHERE ts < ?)`
+)
+
+// insertStatement 由 insertColumns 拼出 requests 的写入语句（列名只写一处）。
+func insertStatement() string {
+	return `INSERT INTO requests (` + strings.Join(insertColumns, ", ") + `) VALUES (` +
+		strings.TrimSuffix(strings.Repeat("?, ", colsPerRow), ", ") + `)`
+}
+
+// insertBatch 在单个事务里逐行写入（T2.4a 改写）：每行一条预编译 INSERT——
+// tool_uses 要关联到 requests 行的 rowid（LastInsertId），多行 VALUES 拿不到逐行
+// rowid；顺带比 T2.2 的多行编号占位形态快一个数量级（任务包探针）。tool_uses 行
+// 与回链在同一事务：回链只补 result_request_id = 0 的行（首个携带者胜出），
+// 匹配不到（库里没有产出方）即无事发生。整批要么可见要么回滚。
 func (s *Store) insertBatch(batch []telemetry.Event) error {
-	var sb strings.Builder
-	sb.WriteString(`INSERT INTO requests (` + strings.Join(insertColumns, ", ") + `) VALUES `)
-	args := make([]any, 0, len(batch)*colsPerRow)
-	ph := 1
-	for i := range batch {
-		if i > 0 {
-			sb.WriteByte(',')
-		}
-		sb.WriteByte('(')
-		for c := 0; c < colsPerRow; c++ {
-			if c > 0 {
-				sb.WriteByte(',')
-			}
-			fmt.Fprintf(&sb, "?%d", ph) // modernc/sqlite 支持 ?N 序号占位
-			ph++
-			args = append(args, eventArg(&batch[i], c))
-		}
-		sb.WriteByte(')')
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: 开事务: %w", err)
 	}
-	if _, err := s.db.Exec(sb.String(), args...); err != nil {
-		return fmt.Errorf("store: 批量写入 %d 行: %w", len(batch), err)
+	defer func() { _ = tx.Rollback() }() // Commit 之后是 no-op
+	stmt, err := tx.Prepare(insertStatement())
+	if err != nil {
+		return fmt.Errorf("store: 预编译写入语句: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+	// 惰性预编译：没有工具引用的批不付这两次预编译（绝大多数批都没有）。
+	var insTool, link *sql.Stmt
+	if batchHasToolRefs(batch) {
+		if insTool, err = tx.Prepare(sqlInsertToolUse); err != nil {
+			return fmt.Errorf("store: 预编译 tool_uses 写入: %w", err)
+		}
+		defer func() { _ = insTool.Close() }()
+		if link, err = tx.Prepare(sqlLinkToolResult); err != nil {
+			return fmt.Errorf("store: 预编译 tool_result 回链: %w", err)
+		}
+		defer func() { _ = link.Close() }()
+	}
+	args := make([]any, colsPerRow)
+	for i := range batch {
+		e := &batch[i]
+		for c := range args {
+			args[c] = eventArg(e, c)
+		}
+		res, err := stmt.Exec(args...)
+		if err != nil {
+			return fmt.Errorf("store: 写入第 %d 行: %w", i, err)
+		}
+		if len(e.ToolUses) == 0 && len(e.ToolResultIDs) == 0 {
+			continue
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("store: 取第 %d 行的 rowid: %w", i, err)
+		}
+		for _, tu := range e.ToolUses {
+			if _, err := insTool.Exec(id, tu.Index, tu.ToolUseID, tu.ToolName); err != nil {
+				return fmt.Errorf("store: 写入 tool_use（请求行 %d）: %w", id, err)
+			}
+		}
+		for _, toolUseID := range e.ToolResultIDs {
+			if _, err := link.Exec(id, toolUseID); err != nil {
+				return fmt.Errorf("store: 回链 tool_result（请求行 %d）: %w", id, err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: 提交 %d 行: %w", len(batch), err)
 	}
 	return nil
 }
 
-// eventArg 按列序号取值（与 insertColumns 一一对应；新增列时同步 v1.sql、
+func batchHasToolRefs(batch []telemetry.Event) bool {
+	for i := range batch {
+		if len(batch[i].ToolUses) > 0 || len(batch[i].ToolResultIDs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// eventArg 按列序号取值（与 insertColumns 一一对应；新增列时同步 v<N>.sql、
 // insertColumns 与本函数——三处一体）。
 func eventArg(e *telemetry.Event, col int) any {
 	switch col {
@@ -374,8 +439,38 @@ func eventArg(e *telemetry.Event, col int) any {
 		return int64(e.FirstByte)
 	case 17:
 		return e.Err
+	case 18:
+		return e.SessionID
+	case 19:
+		return e.AgentID
+	case 20:
+		return e.ParentAgentID
+	case 21:
+		return e.PromptID
+	case 22:
+		return e.RequestClass
+	case 23:
+		return e.ClientRequestID
+	case 24:
+		return e.Traceparent
+	case 25:
+		return e.UpstreamRequestID
+	case 26:
+		return e.SessionSource
+	case 27:
+		return e.InputTokens
+	case 28:
+		return e.OutputTokens
+	case 29:
+		return e.CacheReadTokens
+	case 30:
+		return e.CacheWrite5mTokens
+	case 31:
+		return e.CacheWrite1hTokens
 	default:
-		return "" // 18–24：§8.2 关联键，T2.4 起填值
+		// 不可达：args 的长度就是 colsPerRow。不 panic——写者 goroutine 崩溃会连带
+		// 整个 serve（遥测绝不使请求失败）；列数契约由 TestInsertColumnsContract 钉住。
+		return ""
 	}
 }
 
@@ -386,11 +481,24 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-// cleanup 删除早于 cutoff（unix nano）的行，返回删除数。New 与写者周期共用。
+// cleanup 删除早于 cutoff（unix nano）的请求行及其 tool_uses 子行，返回删除的
+// requests 行数。New 与写者周期共用。同一事务且先删子表——不留下无父的 tool_use。
+// 消费侧回链不用处理：tool_result 请求总晚于产出请求，产出行不晚于它被删。
 func (s *Store) cleanup(cutoffNano int64) (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM requests WHERE ts < ?`, cutoffNano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: 保留期清理开事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(sqlDeleteToolUsesOf, cutoffNano); err != nil {
+		return 0, fmt.Errorf("store: 保留期清理 tool_uses: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM requests WHERE ts < ?`, cutoffNano)
 	if err != nil {
 		return 0, fmt.Errorf("store: 保留期清理: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: 保留期清理提交: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n, nil

@@ -23,6 +23,7 @@ type RequestMeta struct {
 	Tools          ToolsSummary
 	Messages       MessagesSummary
 	UserID         string   // metadata.user_id
+	SessionID      string   // metadata.session_id（Claude Code 实际发送的独立会话字段，facts.md 2026-12-20；缺省为空）
 	OtherFields    []string // 未知顶层键（开放集合），字典序；只记存在性
 	EstInputTokens int      // 解析时按 EstimateInputTokens 口径一次算好
 }
@@ -82,12 +83,13 @@ func ParseRequest(body []byte) (RequestMeta, error) {
 	m.EstInputTokens = est.tokens()
 	if raw, ok := top["metadata"]; ok {
 		var meta struct {
-			UserID string `json:"user_id"`
+			UserID    string `json:"user_id"`
+			SessionID string `json:"session_id"`
 		}
 		if err := json.Unmarshal(raw, &meta); err != nil {
 			return RequestMeta{}, fmt.Errorf("%w: metadata 应为对象：%w", ErrInvalidBody, err)
 		}
-		m.UserID = meta.UserID
+		m.UserID, m.SessionID = meta.UserID, meta.SessionID
 	}
 	for k := range top {
 		switch k {

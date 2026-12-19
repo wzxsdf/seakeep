@@ -6,10 +6,14 @@
 // 落盘（500 行或 200ms 先到先触发）；claim.db 独占哨兵（「一个 serve 拥有一个
 // 库」——双 serve 第二进程启动期拿到清晰错误，OS 锁随进程死亡自动释放）；
 // 保留期默认 14 天（开库清理 + 每小时周期）；schema_migrations 严格递增迁移，
-// v1 SQL 随二进制内嵌。
+// v1/v2 SQL 随二进制内嵌。
 //
 // 边界：默认只存元数据不存内容（ADR-0009）——Event 无正文字段，表里没有任何
-// body 列，内容在结构上进不来；schema v1 范围裁剪为 requests 一表（关联键列
-// 全集可空备好，T2.4 填值；events/attempts/spans 等按需迁移，生产者分别在
-// OTel/M3）；读侧查询（queries.go，T2.3）经只读连接并发读，不与写者竞争（WAL）。
+// body 列，内容在结构上进不来；events/attempts/spans 等按需迁移，生产者分别在
+// OTel/M3；读侧查询（queries.go，T2.3）经只读连接并发读，不与写者竞争（WAL）。
+//
+// T2.4a 起的写入形态：单事务内逐行预编译 INSERT（tool_uses 要关联到 requests 行的
+// rowid，多行 VALUES 拿不到）；tool_uses 表记 tool_use_id 的两侧——产出它的请求与
+// 首个携带对应 tool_result 的请求（回链 0 = 尚未见），只存身份不存入参；保留期
+// 清理在同一事务先删子表再删父行。
 package store
