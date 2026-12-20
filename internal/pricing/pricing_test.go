@@ -180,10 +180,7 @@ func TestParse_BadFiles(t *testing.T) {
 		entry   bool // true：src 是单个模型条目，包进一份合法的顶层
 		wantErr string
 	}{
-		{"不是JSON", `{"currency":`, "unexpected end"},
-		{"顶层是数组", `[1,2]`, "cannot unmarshal array"},
-		{"顶层值后有多余内容", goodJSON + ` {}`, "多余内容"},
-		{"不是JSON", `{"currency":`, false, "unexpected end"},
+		{"不是JSON", `{"currency":`, false, "unexpected EOF"},
 		{"顶层是数组", `[1,2]`, false, "cannot unmarshal array"},
 		{"顶层值后有多余内容", goodJSON + ` {}`, false, "多余内容"},
 		{"缺currency", `{"unit":"per_million_tokens","models":{"m":` + okModel + `}}`, false, "currency"},
@@ -213,7 +210,7 @@ func TestParse_BadFiles(t *testing.T) {
 		{"价格是布尔", `{"input":true,"output":1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1}`, true, "cannot unmarshal bool"},
 		{"价格溢出", `{"input":1e400,"output":1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1}`, true, "cannot unmarshal number"},
 		{"价格NaN不是JSON", `{"input":NaN,"output":1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1}`, true, "invalid character"},
-		{"顶层键拼错", `{"currency":"CNY","unit":"per_million_tokens","modles":{"m":` + okModel + `}}`, false, "models"},
+		{"顶层键拼错", `{"currency":"CNY","unit":"per_million_tokens","modles":{"m":` + okModel + `}}`, false, `unknown field "modles"`},
 		{"顶层多余键", `{"currency":"CNY","unit":"per_million_tokens","models":{"m":` + okModel + `},"note":"x"}`, false, "note"},
 	}
 	for _, tc := range cases {

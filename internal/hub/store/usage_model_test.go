@@ -81,12 +81,15 @@ func TestExplain_UsageByModelPlan(t *testing.T) {
 }
 
 // TestQueryUsage_SingleSnapshotUnderConcurrentWrites：聚合与按模型两条查询同属一个读快照。
-// 写者经正常写路径持续提交，读者反复查询——每一次结果里 Σ按模型请求数都必须等于聚合
-// 请求数。没有事务时两条查询各取各的快照，落在两次查询之间的提交会让两者不等。
+// 读者每轮喂一批（16 行 = BatchSize，写者随即整批提交）再立刻查询——写者的提交与三条
+// 查询并发。每一次结果里 Σ按模型请求数都必须等于聚合请求数；没有事务时两条查询各取
+// 各的快照，落在两次查询之间的提交会让两者不等。
 //
-// 喂入器与写者锁步（flushHook 每批通知一次）：队列不溢出、每批一次提交、总行数可控。
+// 规模刻意很小（32 轮 × 16 行）：-race 下 modernc 扫一行要几十微秒，窗口里的行数一多
+// 每次查询就是几百毫秒（探针实测 6k 行 ≈ 650ms）。喂下一批之前先等上一批开始落盘
+// （flushHook）：队列里最多一批在途，Handle 不会丢。
 func TestQueryUsage_SingleSnapshotUnderConcurrentWrites(t *testing.T) {
-	const batchSize, writerRows = 64, 12800 // 200 批
+	const iters, batchSize = 32, 16
 	dir := t.TempDir()
 	st, err := New(Config{Dir: dir, Now: func() time.Time { return qNow }, BatchSize: batchSize})
 	if err != nil {
@@ -100,32 +103,21 @@ func TestQueryUsage_SingleSnapshotUnderConcurrentWrites(t *testing.T) {
 		default:
 		}
 	}
-	pushed := 0
-	push := func(n int) {
-		for i := 0; i < n; i++ {
-			// 时刻固定在窗口内且等于「现在」——保留期清理（同一时钟）碰不到它
-			st.Handle(usageEv(uint64(1000+pushed+i), "writer-model", qDay(0, 12, 0), 1, 0, 0, 0, 0))
-		}
-		pushed += n
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		push(batchSize)
-		for pushed < writerRows {
-			<-flushed
-			push(batchSize)
-		}
-	}()
-
-	// 读者：至少 minIters 次，且期间聚合请求数至少增长 minGrowth（并发前提确实发生，
-	// 不是空转通过）；截止时间是保险丝，不是同步手段。
-	const minIters, minGrowth = 300, 1000
 	since, until := qDay(0, 0, 0), qDay(1, 0, 0)
 	db := mustOpenReadOnly(t, dir)
-	deadline := time.Now().Add(30 * time.Second)
 	var first, last int64
-	for i := 0; ; i++ {
+	for i := 0; i < iters; i++ {
+		if i > 0 {
+			select {
+			case <-flushed:
+			case <-time.After(5 * time.Second): // 保险丝：装置失效就明确报出来，不挂到包超时
+				t.Fatal("写者 5s 内没有开始落盘上一批——测试装置失效")
+			}
+		}
+		for n := 0; n < batchSize; n++ {
+			// 时刻固定在窗口内且等于「现在」——保留期清理（同一时钟）碰不到它
+			st.Handle(usageEv(uint64(1000+i*batchSize+n), "writer-model", qDay(0, 12, 0), 1, 0, 0, 0, 0))
+		}
 		u, err := QueryUsage(db, since, until)
 		if err != nil {
 			t.Fatalf("第 %d 次 QueryUsage: %v", i, err)
@@ -141,14 +133,15 @@ func TestQueryUsage_SingleSnapshotUnderConcurrentWrites(t *testing.T) {
 			first = u.Requests
 		}
 		last = u.Requests
-		if i+1 >= minIters && last-first >= minGrowth {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("写者在 30s 内没有提交足够行（读者期间聚合请求数只增长 %d）——并发前提未成立", last-first)
-		}
 	}
-	<-done
+	// 并发前提确实发生：末轮查询时除最后两批（一批在写、一批刚喂）外全部已提交，
+	// 首轮至多只含第一批——聚合请求数至少增长 (iters-3) 批。
+	if last-first < int64(batchSize*(iters-3)) {
+		t.Fatalf("聚合请求数只增长 %d（期望 ≥ %d）——写者没有与查询并发", last-first, batchSize*(iters-3))
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 	if st.Dropped() != 0 {
 		t.Fatalf("锁步喂入下不应有丢弃，实际 %d", st.Dropped())
 	}

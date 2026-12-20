@@ -34,6 +34,14 @@ const sqlUsageAgg = `SELECT COUNT(*),
 // sqlUsageDurations 拉回窗口内时延列（分位数无 SQL 原生支持，内存排序——见 percentile）。
 const sqlUsageDurations = `SELECT duration_ms FROM requests WHERE ts >= ? AND ts < ?`
 
+// sqlUsageByModel 按模型汇总窗口内的请求数与真实 usage（T2.4b）。范围扫描走 ts 索引；
+// ts 索引不提供模型序，分组用临时 B 树——个人流量规模可接受（sqlFailures 同款的取舍）。
+// 走线由 TestExplain_UsageByModelPlan 钉死。输出按模型名升序，表格形态因此确定。
+const sqlUsageByModel = `SELECT model, COUNT(*),
+	COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cache_read_tokens), 0),
+	COALESCE(SUM(cache_write_5m_tokens), 0), COALESCE(SUM(cache_write_1h_tokens), 0)
+	FROM requests WHERE ts >= ? AND ts < ? GROUP BY model ORDER BY model`
+
 // rowColumns 是行查询的列投影（顺序 = scanRequestRow 的扫描顺序；无内容列——
 // ADR-0009，表里结构上不存在）。v1 的 18 个事实列 + 7 个 §8.2 关联键列 +
 // v2 的 upstream_request_id / session_source / 真实 usage 五项。
@@ -82,11 +90,32 @@ type Usage struct {
 	Until          time.Time `json:"until"` // 窗口终点（不含）
 	Requests       int64     `json:"requests"`
 	Failures       int64     `json:"failures"`
-	EstInputTokens int64     `json:"est_input_tokens"` // 请求侧估算；真实 usage 归 T2.4
+	EstInputTokens int64     `json:"est_input_tokens"` // 请求侧估算；真实 usage 见下
 	Truncated      int64     `json:"truncated"`
 	DurationP50MS  int64     `json:"duration_p50_ms"`
 	DurationP95MS  int64     `json:"duration_p95_ms"`
 	DurationMaxMS  int64     `json:"duration_max_ms"`
+
+	// 真实 usage（上游给的；T2.4b）：五类 token 的窗口合计与按模型拆分。合计由按模型行
+	// 求和（两者必然一致）；没有 usage 的行（失败请求）只计入请求数。金额不在这里——
+	// 库里只存 token，计价在查询时由调用方按价格表算（internal/pricing）。
+	InputTokens        int64          `json:"input_tokens"`
+	OutputTokens       int64          `json:"output_tokens"`
+	CacheReadTokens    int64          `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64          `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64          `json:"cache_write_1h_tokens"`
+	ByModel            []UsageByModel `json:"by_model"` // 模型名升序；空窗为 []
+}
+
+// UsageByModel 是一个模型在窗口内的请求数与真实 token 用量（Usage.ByModel 的一行）。
+type UsageByModel struct {
+	Model              string `json:"model"` // 取不到模型名的行归入空串
+	Requests           int64  `json:"requests"`
+	InputTokens        int64  `json:"input_tokens"`
+	OutputTokens       int64  `json:"output_tokens"`
+	CacheReadTokens    int64  `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64  `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64  `json:"cache_write_1h_tokens"`
 }
 
 // RequestRow 是 requests 表一行的读侧投影。ID 是库内主键（rowid，跨进程稳定的
@@ -130,35 +159,104 @@ type RequestRow struct {
 	CacheWrite1hTokens int64  `json:"cache_write_1h_tokens"`
 }
 
+// querier 是 *sql.DB 与 *sql.Tx 的公共查询面——多查询函数在事务内外用同一份代码。
+type querier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// readTx 把多条查询包进一个事务：同一个读快照。serve 持续写入时，各条查询否则各取
+// 各的快照，聚合与拆分会对不上（T2.3 nit-1 / T2.4a nit-2）。连接是 query_only 的，事务
+// 只读；延迟 BEGIN 在第一条读语句上取快照，WAL 下不阻塞写者。
+func readTx(db *sql.DB, fn func(q querier) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: 开读事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // Commit 之后是 no-op
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // QueryUsage 聚合 [since, until) 窗口并把窗口原样回填（JSON 里带时区偏移——
-// 本地自然日口径的诚实标注）。分位数从窗口全部时延行内存排序（无 SQL 原生支持）。
+// 本地自然日口径的诚实标注）。聚合、按模型拆分、时延三条查询在同一个读快照里；
+// 分位数从窗口全部时延行内存排序（无 SQL 原生支持）。
 func QueryUsage(db *sql.DB, since, until time.Time) (Usage, error) {
 	u := Usage{Since: since, Until: until}
-	if err := db.QueryRow(sqlUsageAgg, since.UnixNano(), until.UnixNano()).
-		Scan(&u.Requests, &u.Failures, &u.EstInputTokens, &u.Truncated); err != nil {
-		return u, fmt.Errorf("store: usage 聚合: %w", err)
-	}
-	rows, err := db.Query(sqlUsageDurations, since.UnixNano(), until.UnixNano())
+	err := readTx(db, func(q querier) error {
+		if err := q.QueryRow(sqlUsageAgg, since.UnixNano(), until.UnixNano()).
+			Scan(&u.Requests, &u.Failures, &u.EstInputTokens, &u.Truncated); err != nil {
+			return fmt.Errorf("store: usage 聚合: %w", err)
+		}
+		byModel, err := queryUsageByModel(q, since, until)
+		if err != nil {
+			return err
+		}
+		u.ByModel = byModel
+		for _, m := range byModel {
+			u.InputTokens += m.InputTokens
+			u.OutputTokens += m.OutputTokens
+			u.CacheReadTokens += m.CacheReadTokens
+			u.CacheWrite5mTokens += m.CacheWrite5mTokens
+			u.CacheWrite1hTokens += m.CacheWrite1hTokens
+		}
+		durs, err := queryDurations(q, since, until)
+		if err != nil {
+			return err
+		}
+		u.DurationP50MS = percentile(durs, 0.50)
+		u.DurationP95MS = percentile(durs, 0.95)
+		u.DurationMaxMS = percentile(durs, 1)
+		return nil
+	})
 	if err != nil {
-		return u, fmt.Errorf("store: usage 时延: %w", err)
+		return u, err
+	}
+	return u, nil
+}
+
+// queryUsageByModel 返回窗口内按模型的请求数与 token 汇总（模型名升序；非 nil——
+// 空窗 JSON 输出 [] 而非 null）。
+func queryUsageByModel(q querier, since, until time.Time) ([]UsageByModel, error) {
+	rows, err := q.Query(sqlUsageByModel, since.UnixNano(), until.UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("store: usage 按模型: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]UsageByModel, 0, 4)
+	for rows.Next() {
+		var m UsageByModel
+		if err := rows.Scan(&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens,
+			&m.CacheWrite5mTokens, &m.CacheWrite1hTokens); err != nil {
+			return nil, fmt.Errorf("store: usage 按模型扫描: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// queryDurations 返回窗口内全部时延（毫秒，升序）。
+func queryDurations(q querier, since, until time.Time) ([]int64, error) {
+	rows, err := q.Query(sqlUsageDurations, since.UnixNano(), until.UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("store: usage 时延: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var durs []int64
 	for rows.Next() {
 		var d int64
 		if err := rows.Scan(&d); err != nil {
-			return u, fmt.Errorf("store: usage 时延扫描: %w", err)
+			return nil, fmt.Errorf("store: usage 时延扫描: %w", err)
 		}
 		durs = append(durs, d)
 	}
 	if err := rows.Err(); err != nil {
-		return u, fmt.Errorf("store: usage 时延遍历: %w", err)
+		return nil, fmt.Errorf("store: usage 时延遍历: %w", err)
 	}
 	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-	u.DurationP50MS = percentile(durs, 0.50)
-	u.DurationP95MS = percentile(durs, 0.95)
-	u.DurationMaxMS = percentile(durs, 1)
-	return u, nil
+	return durs, nil
 }
 
 // percentile 取排序后切片的分位数：sorted[int(p*(n-1))]（最近秩口径的确定性实现），
@@ -275,21 +373,27 @@ type ToolUseRow struct {
 
 // QueryToolUsesByRequest 返回与请求 id 相关的 tool_uses 行：它**产出**的
 // （RequestID == id）在前，它携带 tool_result 而**消费**的（ResultRequestID == id）
-// 在后。无关联时返回空切片（非 nil——JSON 输出 [] 而非 null）。
+// 在后。两侧查询在同一个读快照里。无关联时返回空切片（非 nil——JSON 输出 [] 而非 null）。
 func QueryToolUsesByRequest(db *sql.DB, id int64) ([]ToolUseRow, error) {
-	produced, err := queryToolUses(db, sqlToolUsesProduced, id)
+	var produced, consumed []ToolUseRow
+	err := readTx(db, func(q querier) error {
+		var err error
+		if produced, err = queryToolUses(q, sqlToolUsesProduced, id); err != nil {
+			return fmt.Errorf("store: 请求 %d 产出的 tool_use: %w", id, err)
+		}
+		if consumed, err = queryToolUses(q, sqlToolUsesConsumed, id); err != nil {
+			return fmt.Errorf("store: 请求 %d 携带的 tool_result: %w", id, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("store: 请求 %d 产出的 tool_use: %w", id, err)
-	}
-	consumed, err := queryToolUses(db, sqlToolUsesConsumed, id)
-	if err != nil {
-		return nil, fmt.Errorf("store: 请求 %d 携带的 tool_result: %w", id, err)
+		return nil, err
 	}
 	return append(produced, consumed...), nil
 }
 
-func queryToolUses(db *sql.DB, query string, id int64) ([]ToolUseRow, error) {
-	rows, err := db.Query(query, id)
+func queryToolUses(q querier, query string, id int64) ([]ToolUseRow, error) {
+	rows, err := q.Query(query, id)
 	if err != nil {
 		return nil, err
 	}

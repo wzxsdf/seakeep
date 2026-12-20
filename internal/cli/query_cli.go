@@ -9,8 +9,10 @@ package cli
 // usage/failures 的时间窗口径：本地自然日（--days N 含今日，宿主时区，人已确认），
 // 比「滚动 24h」更贴近「今天花了多少」的直觉；JSON 与表格都诚实标注时区偏移。
 //
-// T2.4a：request <id> 增显示关联键（§8.2）、真实 usage 与 tool_uses（含回链）；
-// usage 聚合里的真实 token 汇总与金额归 T2.4b（本文件暂不动聚合）。
+// T2.4a：request <id> 增显示关联键（§8.2）、真实 usage 与 tool_uses（含回链）。
+// T2.4b：usage 增真实 token 的窗口合计与按模型拆分；带 --prices 时按价格表出估算金额
+//（金额一律标「估算」，库里只存 token、查询时算；不在价格表里的模型单列为未计价，
+// 不按 0 计）。--json 只追加键，既有消费方不受影响。
 
 import (
 	"database/sql"
@@ -19,12 +21,14 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/wzxsdf/seakeep/internal/hub/store"
+	"github.com/wzxsdf/seakeep/internal/pricing"
 )
 
 // queryOpts 是四个查询子命令共享的参数（各命令持有独立实例，flag 注入）。
@@ -33,6 +37,7 @@ type queryOpts struct {
 	jsonOut bool
 	days    int
 	limit   int
+	prices  string // 仅 usage：--prices 价格表文件；空 = 不计价
 }
 
 // dayWindow 计算「本地自然日」窗口：--days N 含今日，[今日零点-(N-1) 日, 明日零点)，
@@ -59,12 +64,14 @@ func newUsageCmd() *cobra.Command {
 	var opts queryOpts
 	cmd := &cobra.Command{
 		Use:   "usage",
-		Short: "查询本地自然日窗口的用量（请求数/失败数/tokens/时延分位）",
+		Short: "查询本地自然日窗口的用量（请求数/失败数/tokens/时延分位；--prices 另出估算金额）",
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runUsage(c.OutOrStdout(), opts, time.Now())
 		},
 	}
 	bindQueryFlags(cmd, &opts, true, false, 1, 0)
+	cmd.Flags().StringVar(&opts.prices, "prices", "",
+		"价格表 JSON（模型 × 五类 token 单价，格式见 README）；提供后输出估算金额")
 	return cmd
 }
 
@@ -126,6 +133,14 @@ func runUsage(w io.Writer, opts queryOpts, now time.Time) error {
 	if opts.days <= 0 {
 		return fmt.Errorf("usage: --days 必须为正数，实际 %d", opts.days)
 	}
+	// 价格表先于库加载：文件缺失或非法 → 非零退出并指出哪一处，不输出半份结果
+	var tbl pricing.Table
+	if opts.prices != "" {
+		var err error
+		if tbl, err = pricing.Load(opts.prices); err != nil {
+			return fmt.Errorf("usage: %w", err)
+		}
+	}
 	db, closeDB, err := openQueryDB(opts.dataDir)
 	if err != nil {
 		return err
@@ -136,8 +151,12 @@ func runUsage(w io.Writer, opts queryOpts, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("usage: %w", err)
 	}
+	var cost *costSummary
+	if opts.prices != "" {
+		cost = estimateCost(u, tbl)
+	}
 	if opts.jsonOut {
-		return writeJSON(w, u)
+		return writeJSON(w, usageDetail{Usage: u, Cost: cost})
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "窗口\t%s ~ %s（本地时区 %s）\n",
@@ -148,7 +167,91 @@ func runUsage(w io.Writer, opts queryOpts, now time.Time) error {
 	_, _ = fmt.Fprintf(tw, "截断数\t%d\n", u.Truncated)
 	_, _ = fmt.Fprintf(tw, "时延 p50/p95/max (ms)\t%d / %d / %d\n",
 		u.DurationP50MS, u.DurationP95MS, u.DurationMaxMS)
+	_, _ = fmt.Fprintf(tw, "真实 tokens\t%s\n",
+		tokenBreakdown(u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWrite5mTokens, u.CacheWrite1hTokens))
+	for _, m := range u.ByModel {
+		_, _ = fmt.Fprintf(tw, "按模型\t%s：%d 请求，%s\n", modelLabel(m.Model), m.Requests,
+			tokenBreakdown(m.InputTokens, m.OutputTokens, m.CacheReadTokens, m.CacheWrite5mTokens, m.CacheWrite1hTokens))
+	}
+	costText := "未提供价格表，无法计价（--prices <文件>）"
+	if cost != nil {
+		costText = costLine(cost)
+	}
+	_, _ = fmt.Fprintf(tw, "估算金额\t%s\n", costText)
 	return tw.Flush()
+}
+
+// usageDetail 是 usage --json 的形状：聚合键在顶层（T2.3 形状不变，T2.4b 追加的 token
+// 合计与 by_model 也在顶层），cost 追加为一个键（无价格表时为 null）。
+type usageDetail struct {
+	store.Usage
+	Cost *costSummary `json:"cost"`
+}
+
+// costSummary 是一个窗口的估算金额。所有金额都是估算；不在价格表里的模型金额是 null
+// 而不是 0——「无法计价」不伪装成「免费」。
+type costSummary struct {
+	Currency         string             `json:"currency"`
+	EstimatedTotal   float64            `json:"estimated_total"` // 已计价请求的估算金额合计
+	PricedRequests   int64              `json:"priced_requests"`
+	UnpricedRequests int64              `json:"unpriced_requests"`
+	ByModel          []modelCostSummary `json:"by_model"`
+}
+
+// modelCostSummary 是一个模型的估算金额。
+type modelCostSummary struct {
+	Model           string   `json:"model"`
+	EstimatedAmount *float64 `json:"estimated_amount"` // null = 模型不在价格表
+	Priced          bool     `json:"priced"`
+}
+
+// estimateCost 按价格表把按模型行换算成金额。模型有价的请求全部计入「已计价」——零
+// usage（失败请求）按 0 计（口径 5）；模型不在表里的请求单列为「未计价」。
+func estimateCost(u store.Usage, tbl pricing.Table) *costSummary {
+	c := &costSummary{Currency: tbl.Currency, ByModel: make([]modelCostSummary, 0, len(u.ByModel))}
+	for _, m := range u.ByModel {
+		tok := pricing.Tokens{Input: m.InputTokens, Output: m.OutputTokens, CacheRead: m.CacheReadTokens,
+			CacheWrite5m: m.CacheWrite5mTokens, CacheWrite1h: m.CacheWrite1hTokens}
+		mc := modelCostSummary{Model: m.Model}
+		if amount, ok := tbl.Estimate(m.Model, tok); ok {
+			mc.EstimatedAmount, mc.Priced = &amount, true
+			c.EstimatedTotal += amount
+			c.PricedRequests += m.Requests
+		} else {
+			c.UnpricedRequests += m.Requests
+		}
+		c.ByModel = append(c.ByModel, mc)
+	}
+	return c
+}
+
+// costLine 是表格里的金额行：金额 + 币种 + 已计价请求数；有未计价的就点名模型。
+func costLine(c *costSummary) string {
+	s := strconv.FormatFloat(c.EstimatedTotal, 'f', -1, 64) + " " + c.Currency +
+		"（已计价 " + strconv.FormatInt(c.PricedRequests, 10) + " 请求"
+	if c.UnpricedRequests > 0 {
+		var missing []string
+		for _, m := range c.ByModel {
+			if !m.Priced {
+				missing = append(missing, modelLabel(m.Model))
+			}
+		}
+		s += "，未计价 " + strconv.FormatInt(c.UnpricedRequests, 10) + " 请求：" + strings.Join(missing, "、")
+	}
+	return s + "）"
+}
+
+// modelLabel 是表格里的模型名；取不到模型名的行显示为「（无模型名）」（JSON 里仍是空串）。
+func modelLabel(model string) string {
+	if model == "" {
+		return "（无模型名）"
+	}
+	return model
+}
+
+// tokenBreakdown 是「输入 N / 输出 N / 缓存读 N / 缓存写5m N / 缓存写1h N」。
+func tokenBreakdown(in, out, cr, cw5, cw1 int64) string {
+	return fmt.Sprintf("输入 %d / 输出 %d / 缓存读 %d / 缓存写5m %d / 缓存写1h %d", in, out, cr, cw5, cw1)
 }
 
 func runRequests(w io.Writer, opts queryOpts) error {
@@ -278,8 +381,8 @@ func runRequest(w io.Writer, opts queryOpts, idArg string) error {
 	}
 	if r.InputTokens != 0 || r.OutputTokens != 0 || r.CacheReadTokens != 0 ||
 		r.CacheWrite5mTokens != 0 || r.CacheWrite1hTokens != 0 {
-		_, _ = fmt.Fprintf(tw, "真实 tokens\t输入 %d / 输出 %d / 缓存读 %d / 缓存写5m %d / 缓存写1h %d\n",
-			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWrite5mTokens, r.CacheWrite1hTokens)
+		_, _ = fmt.Fprintf(tw, "真实 tokens\t%s\n",
+			tokenBreakdown(r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWrite5mTokens, r.CacheWrite1hTokens))
 	}
 	for _, tu := range tools {
 		if tu.RequestID == r.ID {
