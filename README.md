@@ -42,11 +42,12 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude -p "三句话总结 docs/00-总�
 serve 以 `--data-dir <dir>` 运行后，同一目录可随时查询——serve 不必停（WAL 并发读）：
 
 ```bash
-./seakeep usage --data-dir <dir>                 # 今日用量：请求数/失败数/tokens/时延 p50/p95/max
-./seakeep usage --data-dir <dir> --days 7 --json # 回看 7 天（本地自然日，含今日；JSON 带时区偏移）
-./seakeep requests --data-dir <dir> --limit 20   # 最近请求（id 是跨进程稳定的行号）
-./seakeep failures --data-dir <dir>              # 失败请求：status>=400 或未达上游
-./seakeep request 42 --data-dir <dir>            # 单条详情（未找到则明确报错、非零退出）
+./seakeep usage --data-dir <dir>                        # 今日用量：请求数/失败数/tokens/时延 p50/p95/max
+./seakeep usage --data-dir <dir> --days 7 --json        # 回看 7 天（本地自然日，含今日；JSON 带时区偏移）
+./seakeep usage --data-dir <dir> --prices prices.json   # 另出估算金额（价格表格式见下）
+./seakeep requests --data-dir <dir> --limit 20          # 最近请求（id 是跨进程稳定的行号）
+./seakeep failures --data-dir <dir>                     # 失败请求：status>=400 或未达上游
+./seakeep request 42 --data-dir <dir>                   # 单条详情（未找到则明确报错、非零退出）
 ```
 
 `request <id>` 同时显示这条请求的关联键（会话 / Agent / 提示 / 客户端请求 / trace，及上游
@@ -54,6 +55,27 @@ serve 以 `--data-dir <dir>` 运行后，同一目录可随时查询——serve 
 （它产出的 tool_use → 哪条请求携带了 tool_result）。会话键按「请求头 → 请求体
 `metadata.session_id` → `metadata.user_id` 的 `_session_<uuid>` 段」依次回退，`--json` 里的
 `session_source` 标明每条键的来源。
+
+`usage` 同时给出窗口内真实 tokens 的合计与按模型拆分（`--json`：五个 `*_tokens` 键与
+`by_model`）。带 `--prices <文件>` 时另出**估算金额**——库里只存 token，金额在查询时按价格表算，
+改价后重跑即重算；模型不在价格表里的请求单列为「未计价」，不按 0 计。价格表是用户自己维护的
+JSON（UTF-8），二进制不内置任何厂商价格：
+
+```json
+{
+  "currency": "CNY",
+  "unit": "per_million_tokens",
+  "models": {
+    "glm-5.3": { "input": 1, "output": 2, "cache_read": 0.5, "cache_write_5m": 1.25, "cache_write_1h": 2 }
+  }
+}
+```
+
+（数字是假值。）`currency` 是 ISO 4217 形状的三字母码，只作标注、不换算；`unit` 只认
+`per_million_tokens`；五类单价必填，不适用写 `0`。缺项、负数、键名拼错、未知键都在加载时报错
+并指出哪个模型哪个字段（命令非零退出）。`--json` 追加的 `cost` 键：`currency` /
+`estimated_total` / `priced_requests` / `unpriced_requests` / `by_model`（不在价格表里的模型其
+`estimated_amount` 为 `null`）；不带 `--prices` 时 `cost` 为 `null`。
 
 每命令缺省为人读表格，`--json` 为机器可读单行 JSON。只存元数据不存内容（ADR-0009）。
 
