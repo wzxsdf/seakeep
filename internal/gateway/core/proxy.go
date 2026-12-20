@@ -57,6 +57,13 @@ type RequestInfo struct {
 	DurationMS        int64
 	FirstByte         time.Duration // 首个上游响应体字节的时延；0 = 无响应体字节（上游未达、纯头响应——Read 返回 n>0 至少跨越一次系统调用，真实到达不可能为 0）
 	Err               error         // 上游不可达/读上游失败/流式写客户端失败（经 PumpResult.Err）/请求体超限；非流式写客户端失败不进（头已发出，客户端视角为断流）；正常收尾为 nil
+
+	// 响应元事实（T2.4a）：上游 request-id、真实 usage（流式跨事件合并）、tool_use 身份。
+	// 只在 hook 路径采集，全部在「字节已交付客户端」之后的旁路上得出；解析失败
+	// 只是零值，不进 Err。畸形/截断的流如实给出「已拿到的部分」。
+	UpstreamRequestID string                 // 上游响应头 request-id；未达上游或无此头为空
+	Usage             anthropic.Usage        // 上游 usage；非 Messages 响应（如错误体）为零值
+	ToolUses          []anthropic.ToolUseRef // tool_use 块身份（不累积入参）
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -120,27 +127,33 @@ type hookState struct {
 	parseErrs int
 	truncated bool
 	err       error
+
+	upstreamRequestID string                  // 上游响应头 request-id（dispatch 取）
+	facts             anthropic.ResponseFacts // 响应元事实（流式逐事件 / 非流式整解；单请求 goroutine）
 }
 
 // fire 组装 RequestInfo 并回调。每请求恰一次（ServeHTTP 保证单调用点）。
 // DurationMS 用 time.Now 计——testutil 迁移挂账（T3.1），与泵写截止同源。
 func (hs *hookState) fire(p *Proxy) {
 	info := RequestInfo{
-		Method:          hs.method,
-		Path:            hs.path,
-		RawQuery:        hs.rawQuery,
-		Header:          hs.header,
-		Meta:            hs.meta,
-		MetaErr:         hs.metaErr,
-		RequestBody:     hs.body,
-		Status:          hs.status,
-		RespContentType: hs.ct,
-		RespBytes:       hs.respBytes,
-		Events:          hs.events,
-		ParseErrs:       hs.parseErrs,
-		Truncated:       hs.truncated,
-		FirstByte:       hs.firstByte,
-		Err:             hs.err,
+		Method:            hs.method,
+		Path:              hs.path,
+		RawQuery:          hs.rawQuery,
+		Header:            hs.header,
+		Meta:              hs.meta,
+		MetaErr:           hs.metaErr,
+		RequestBody:       hs.body,
+		Status:            hs.status,
+		RespContentType:   hs.ct,
+		RespBytes:         hs.respBytes,
+		Events:            hs.events,
+		ParseErrs:         hs.parseErrs,
+		Truncated:         hs.truncated,
+		FirstByte:         hs.firstByte,
+		Err:               hs.err,
+		UpstreamRequestID: hs.upstreamRequestID,
+		Usage:             hs.facts.Usage,
+		ToolUses:          hs.facts.ToolUses,
 	}
 	if hs.respBody != nil {
 		info.ResponseBody = hs.respBody.Bytes()
@@ -189,6 +202,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	if hs != nil {
 		hs.status = resp.StatusCode
 		hs.ct = resp.Header.Get("Content-Type")
+		hs.upstreamRequestID = resp.Header.Get("Request-Id")
 		if p.CaptureResponse {
 			hs.respBody = &bytes.Buffer{}
 			resp.Body = &captureReader{rc: resp.Body, buf: hs.respBody, limit: p.captureLimit(), full: &hs.respFull}
@@ -202,7 +216,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// SSE：头透传（剥 Content-Length——流式无定长，§6.1 兑现 T1.4 挂账）后进泵。
 		copyResponseHeader(w, resp, 1, true)
 		w.WriteHeader(resp.StatusCode)
-		res := pumpStream(r.Context(), w, resp, p.writeTimeout(), p.OnStreamEvent)
+		res := pumpStream(r.Context(), w, resp, p.writeTimeout(), p.streamTap(hs))
 		if hs != nil {
 			hs.respBytes, hs.events, hs.parseErrs, hs.truncated = res.Bytes, res.Events, res.ParseErrs, res.Truncated
 			if res.Err != nil {
@@ -215,9 +229,10 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		return
 	}
 	// 非流式：限长缓冲后转发。缓冲阶段头未发出，失败仍可给网关形状的错误。
-	n, err := p.copyBuffered(w, resp)
+	n, body, err := p.copyBuffered(w, resp)
 	if hs != nil {
 		hs.respBytes = n
+		hs.observeBody(body) // 体已写给客户端，解析在交付之后
 	}
 	if err != nil {
 		if hs != nil && !errors.Is(err, errClientWriteFailed) {
@@ -237,6 +252,34 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 				fmt.Sprintf("上游响应读取失败：%v", err), true)
 		}
 	}
+}
+
+// streamTap 返回喂给泵的事件回调。零 hook（hs == nil）时就是 Proxy.OnStreamEvent 本身
+// ——零包装口径不变（T1.7b）。hook 路径下包一层按请求的采集：先调原 tap（保持既有
+// tap 的时序语义——两者都在泵「写 + Flush 给客户端」之后的同一旁路上，不推迟字节），
+// 再把事件交给元事实采集。hs.facts 只在请求 goroutine 的泵里读写，无需同步。
+func (p *Proxy) streamTap(hs *hookState) func(sse.Event) {
+	orig := p.OnStreamEvent
+	if hs == nil {
+		return orig
+	}
+	return func(ev sse.Event) {
+		if orig != nil {
+			orig(ev)
+		}
+		hs.facts.ObserveStream(ev)
+	}
+}
+
+// observeBody 解析非流式响应体的元事实：copyBuffered 本来就把整个体读进了内存，
+// 把 body 交回即可——零额外内存。解析失败只影响遥测侧（畸形体照常转发，
+// RequestInfo 里就是零 usage），不进 hs.err。
+func (hs *hookState) observeBody(body []byte) {
+	f, err := anthropic.ParseResponse(body)
+	if err != nil {
+		return
+	}
+	hs.facts = f
 }
 
 func (p *Proxy) captureLimit() int64 {
@@ -328,19 +371,20 @@ func (p *Proxy) nonStreamLimit() int64 {
 var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
 
 // copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
-// 返回写给客户端的字节数（T1.7b：RequestInfo.RespBytes 的来源）。
-func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) (int64, error) {
+// 返回写给客户端的字节数（T1.7b：RequestInfo.RespBytes 的来源）与缓冲的体
+// （T2.4a：hook 路径据此解析元事实；读取失败或超限时为 nil）。
+func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) (int64, []byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, p.nonStreamLimit()+1))
 	if err != nil {
-		return 0, fmt.Errorf("gateway: 读取上游响应: %w", err)
+		return 0, nil, fmt.Errorf("gateway: 读取上游响应: %w", err)
 	}
 	if int64(len(body)) > p.nonStreamLimit() {
-		return 0, errNonStreamTooLarge
+		return 0, nil, errNonStreamTooLarge
 	}
 	copyResponseHeader(w, resp, 1, false) // 非流式有定长，Content-Length 原样保留
 	w.WriteHeader(resp.StatusCode)
 	n, err := w.Write(body)
-	return int64(n), err
+	return int64(n), body, err
 }
 
 // attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，

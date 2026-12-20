@@ -19,6 +19,7 @@ import (
 
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
+	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/record"
 	"github.com/wzxsdf/seakeep/internal/telemetry"
 )
@@ -240,7 +241,7 @@ type recordAdapter struct {
 	rec     *record.Recorder // nil = 不录制（Record 对 nil 安全）
 	content bool
 	bus     *telemetry.Bus
-	seq     atomic.Uint64 // 进程内请求序号：日志与 T2.2 存储的关联键（上游 request-id 归 T2.4）
+	seq     atomic.Uint64 // 进程内请求序号：日志与存储的关联键（上游 request-id 另入 Event.UpstreamRequestID）
 }
 
 var serveHeaderWhitelist = map[string]func(string, *record.RequestRecord){
@@ -257,6 +258,7 @@ var serveHeaderWhitelist = map[string]func(string, *record.RequestRecord){
 // 录制（可能落盘）。时间盖戳用 time.Now——与 core hookState 同源（testutil 迁移挂账 T3.1）。
 func (a *recordAdapter) done(info core.RequestInfo) {
 	reqID := a.seq.Add(1)
+	sessionID, sessionSource := resolveSession(info)
 	a.bus.Publish(telemetry.Event{
 		Kind:            telemetry.KindRequestDone,
 		Time:            time.Now(),
@@ -277,6 +279,25 @@ func (a *recordAdapter) done(info core.RequestInfo) {
 		DurationMS:      info.DurationMS,
 		FirstByte:       info.FirstByte,
 		Err:             errSummary(info.Err),
+		// §8.2 关联键 + 响应元事实（T2.4a）：头与上游给的值一律当不可信输入——
+		// 装配层封顶后才进事件（见 capKey / capToolUses）。Header 在读请求失败的
+		// 路径（413/400）为 nil，http.Header.Get 对 nil 安全。
+		UpstreamRequestID:  capKey(info.UpstreamRequestID),
+		ClientRequestID:    capKey(info.Header.Get("X-Client-Request-Id")),
+		SessionID:          capKey(sessionID),
+		SessionSource:      sessionSource,
+		AgentID:            capKey(info.Header.Get("X-Claude-Code-Agent-Id")),
+		ParentAgentID:      capKey(info.Header.Get("X-Claude-Code-Parent-Agent-Id")),
+		PromptID:           capKey(info.Header.Get("X-Claude-Code-Prompt-Id")),
+		RequestClass:       capKey(info.Header.Get("X-Claude-Code-Request-Class")),
+		Traceparent:        capKey(info.Header.Get("Traceparent")),
+		InputTokens:        info.Usage.InputTokens,
+		OutputTokens:       info.Usage.OutputTokens,
+		CacheReadTokens:    info.Usage.CacheReadTokens,
+		CacheWrite5mTokens: info.Usage.CacheWrite5m,
+		CacheWrite1hTokens: info.Usage.CacheWrite1h,
+		ToolUses:           capToolUses(info.ToolUses),
+		ToolResultIDs:      capToolResultIDs(info.Meta.Messages.ToolResultIDs),
 	})
 	if a.rec == nil {
 		return
@@ -317,6 +338,68 @@ func errSummary(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// 装配层封顶（T2.4a）：键 256 字节、工具引用列表各 256 项。头与上游响应都是不可信
+// 输入（AGENTS 安全节）——超长键与海量工具块不得无界地进事件、总线与库。真实流量
+// 远达不到；超出部分静默丢弃、不计数（任务包已知风险：需要时再加「截断」计数）。
+const (
+	maxKeyBytes = 256
+	maxToolRefs = 256
+)
+
+// capKey 把键截到 maxKeyBytes 字节（按 UTF-8 边界收尾：截断点落在多字节序列中间
+// 时去掉残片）。
+func capKey(s string) string {
+	if len(s) <= maxKeyBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxKeyBytes], "")
+}
+
+// capToolUses 把 tool_use 身份列表截到 maxToolRefs 项（每项的 id / name 再按键封顶）。
+func capToolUses(us []anthropic.ToolUseRef) []telemetry.ToolUse {
+	if len(us) == 0 {
+		return nil
+	}
+	out := make([]telemetry.ToolUse, 0, min(len(us), maxToolRefs))
+	for _, u := range us[:min(len(us), maxToolRefs)] {
+		out = append(out, telemetry.ToolUse{
+			Index: u.Index, ToolUseID: capKey(u.ToolUseID), ToolName: capKey(u.ToolName),
+		})
+	}
+	return out
+}
+
+// capToolResultIDs 把 tool_result 引用列表截到 maxToolRefs 项，每个引用按键封顶
+// （它们不落库，只用于回链匹配——但会经总线，内存必须有界）。
+func capToolResultIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(ids), maxToolRefs))
+	for _, id := range ids[:min(len(ids), maxToolRefs)] {
+		out = append(out, capKey(id))
+	}
+	return out
+}
+
+// resolveSession 是会话键的三级回退（T2.4a 拍板 ③）：入站请求头 → 请求体
+// metadata.session_id → metadata.user_id 的 `_session_<uuid>` 段。返回键与来源
+// 标注——M4 对账时要能分辨哪些会话键来自推断；都取不到时两者皆空（不猜）。
+// 录制 JSONL 的 session_id 仍只认请求头（record 包零改动）——两个数据面的口径
+// 暂不一致，任务包非目标，M4 前统一。
+func resolveSession(info core.RequestInfo) (id, source string) {
+	if v := info.Header.Get("X-Claude-Code-Session-Id"); v != "" {
+		return v, telemetry.SessionSourceHeader
+	}
+	if info.Meta.SessionID != "" {
+		return info.Meta.SessionID, telemetry.SessionSourceMetadataSessionID
+	}
+	if v := anthropic.SessionIDFromUserID(info.Meta.UserID); v != "" {
+		return v, telemetry.SessionSourceMetadataUserID
+	}
+	return "", ""
 }
 
 // newServeCmd 构造 serve 子命令：网关主入口（遥测中枢随 T2.x 接入同一命令）。

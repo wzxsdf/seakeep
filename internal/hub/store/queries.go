@@ -35,10 +35,14 @@ const sqlUsageAgg = `SELECT COUNT(*),
 const sqlUsageDurations = `SELECT duration_ms FROM requests WHERE ts >= ? AND ts < ?`
 
 // rowColumns 是行查询的列投影（顺序 = scanRequestRow 的扫描顺序；无内容列——
-// ADR-0009，表里结构上不存在）。
+// ADR-0009，表里结构上不存在）。v1 的 18 个事实列 + 7 个 §8.2 关联键列 +
+// v2 的 upstream_request_id / session_source / 真实 usage 五项。
 const rowColumns = `id, req_id, ts, method, path, query, model, stream, status,
 	req_bytes, resp_bytes, resp_content_type, est_input_tokens, events, parse_errs,
-	truncated, duration_ms, first_byte_ns, err`
+	truncated, duration_ms, first_byte_ns, err,
+	session_id, agent_id, parent_agent_id, prompt_id, request_class, client_request_id, traceparent,
+	upstream_request_id, session_source, input_tokens, output_tokens, cache_read_tokens,
+	cache_write_5m_tokens, cache_write_1h_tokens`
 
 // sqlRecent 按时间倒序的最近记录（ts DESC 走 idx_requests_ts 回向扫描，探针实证）。
 const sqlRecent = `SELECT ` + rowColumns + ` FROM requests ORDER BY ts DESC LIMIT ?`
@@ -107,6 +111,23 @@ type RequestRow struct {
 	DurationMS      int64         `json:"duration_ms"`
 	FirstByte       time.Duration `json:"first_byte_ns"` // 纳秒（json 名与列名一致）；0 = 无响应体
 	Err             string        `json:"err"`
+
+	// 关联键（§8.2；T2.4a 起填值，取不到为空串）与上游给的真实 usage（取不到为 0——
+	// 请求侧估算另在 EstInputTokens）。
+	UpstreamRequestID  string `json:"upstream_request_id"`
+	ClientRequestID    string `json:"client_request_id"`
+	SessionID          string `json:"session_id"`
+	SessionSource      string `json:"session_source"` // header / metadata_session_id / metadata_user_id / 空
+	AgentID            string `json:"agent_id"`
+	ParentAgentID      string `json:"parent_agent_id"`
+	PromptID           string `json:"prompt_id"`
+	RequestClass       string `json:"request_class"`
+	Traceparent        string `json:"traceparent"`
+	InputTokens        int64  `json:"input_tokens"`
+	OutputTokens       int64  `json:"output_tokens"`
+	CacheReadTokens    int64  `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64  `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64  `json:"cache_write_1h_tokens"`
 }
 
 // QueryUsage 聚合 [since, until) 窗口并把窗口原样回填（JSON 里带时区偏移——
@@ -163,7 +184,11 @@ func scanRequestRow(rs rowScanner) (RequestRow, error) {
 	if err := rs.Scan(&r.ID, &r.ReqID, &ts, &r.Method, &r.Path, &r.Query, &r.Model,
 		&stream, &r.Status, &r.ReqBytes, &r.RespBytes, &r.RespContentType,
 		&r.EstInputTokens, &r.Events, &r.ParseErrs, &truncated, &r.DurationMS,
-		&firstByte, &r.Err); err != nil {
+		&firstByte, &r.Err,
+		&r.SessionID, &r.AgentID, &r.ParentAgentID, &r.PromptID, &r.RequestClass,
+		&r.ClientRequestID, &r.Traceparent,
+		&r.UpstreamRequestID, &r.SessionSource, &r.InputTokens, &r.OutputTokens,
+		&r.CacheReadTokens, &r.CacheWrite5mTokens, &r.CacheWrite1hTokens); err != nil {
 		return r, err
 	}
 	r.Time = time.Unix(0, ts)
@@ -225,4 +250,57 @@ func QueryByID(db *sql.DB, id int64) (RequestRow, error) {
 		return r, fmt.Errorf("store: 按 id 查询 %d: %w", id, err)
 	}
 	return r, nil
+}
+
+// toolUseColumns 是 tool_uses 的列投影（顺序 = scanToolUseRow 的扫描顺序）。
+const toolUseColumns = `request_id, block_index, tool_use_id, tool_name, result_request_id`
+
+// sqlToolUsesProduced / sqlToolUsesConsumed 是 tool_use_id 的两侧查询：产出侧按
+// request_id（idx_tool_uses_block 的前缀）、消费侧按 result_request_id
+// （idx_tool_uses_result）。分成两条而不是一个 OR：各自都是确定性的单索引点查。
+// 走线由 TestExplain_ToolUsesPlans 钉死（同源常量，防漂移）。
+const (
+	sqlToolUsesProduced = `SELECT ` + toolUseColumns + ` FROM tool_uses WHERE request_id = ? ORDER BY id`
+	sqlToolUsesConsumed = `SELECT ` + toolUseColumns + ` FROM tool_uses WHERE result_request_id = ? ORDER BY id`
+)
+
+// ToolUseRow 是 tool_uses 表一行的读侧投影（只含身份，无内容）。
+type ToolUseRow struct {
+	RequestID       int64  `json:"request_id"` // 产出该 tool_use 的 requests.id
+	BlockIndex      int64  `json:"block_index"`
+	ToolUseID       string `json:"tool_use_id"`
+	ToolName        string `json:"tool_name"`
+	ResultRequestID int64  `json:"result_request_id"` // 首个携带对应 tool_result 的 requests.id；0 = 尚未见
+}
+
+// QueryToolUsesByRequest 返回与请求 id 相关的 tool_uses 行：它**产出**的
+// （RequestID == id）在前，它携带 tool_result 而**消费**的（ResultRequestID == id）
+// 在后。无关联时返回空切片（非 nil——JSON 输出 [] 而非 null）。
+func QueryToolUsesByRequest(db *sql.DB, id int64) ([]ToolUseRow, error) {
+	produced, err := queryToolUses(db, sqlToolUsesProduced, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: 请求 %d 产出的 tool_use: %w", id, err)
+	}
+	consumed, err := queryToolUses(db, sqlToolUsesConsumed, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: 请求 %d 携带的 tool_result: %w", id, err)
+	}
+	return append(produced, consumed...), nil
+}
+
+func queryToolUses(db *sql.DB, query string, id int64) ([]ToolUseRow, error) {
+	rows, err := db.Query(query, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]ToolUseRow, 0, 4)
+	for rows.Next() {
+		var r ToolUseRow
+		if err := rows.Scan(&r.RequestID, &r.BlockIndex, &r.ToolUseID, &r.ToolName, &r.ResultRequestID); err != nil {
+			return nil, fmt.Errorf("store: tool_uses 扫描: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

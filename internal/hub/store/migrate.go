@@ -14,15 +14,18 @@ type migration struct {
 	sql string
 }
 
-//go:embed migrations/v1.sql
+//go:embed migrations/v1.sql migrations/v2.sql
 var migrationsFS embed.FS
 
 // productionMigrations 是生产迁移清单。追加版本：新建 migrations/v<N>.sql，
 // 在此追加一项（id 严格 +1，永不改写已发布版本的 SQL——已存在的库按版本号
-// 跳过旧项）。占位 v2 只出现在测试注入面（TestMigrate_UpgradeToPlaceholderV2）。
+// 跳过旧项），并把文件名加进上面的 embed 指令。占位 v2 只出现在测试注入面
+// （TestMigrate_UpgradeToPlaceholderV2）；生产的 v2 是 T2.4a 的关联键 / usage /
+// tool_uses。
 func productionMigrations() []migration {
 	return []migration{
 		{id: 1, sql: mustEmbed("migrations/v1.sql")},
+		{id: 2, sql: mustEmbed("migrations/v2.sql")},
 	}
 }
 

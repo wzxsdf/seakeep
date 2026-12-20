@@ -25,7 +25,7 @@ type Event struct {
 	Kind Kind
 	Time time.Time // 收尾时刻（适配层盖戳）
 
-	ReqID    uint64 // 进程内自增序号：日志与 T2.2 存储的关联键（上游 request-id 归 T2.4）
+	ReqID    uint64 // 进程内自增序号：日志与 T2.2 存储的关联键；上游 request-id 另见 UpstreamRequestID
 	Method   string
 	Path     string
 	RawQuery string
@@ -43,7 +43,47 @@ type Event struct {
 	DurationMS      int64
 	FirstByte       time.Duration // 上游首响应体字节时延；0 = 无响应体字节（上游未达/空体）。保留 Duration 而非 ms 整数：亚毫秒样本不丢精度（回环 TTFT 主体就在毫秒以下）
 	Err             string        // 网关侧错误摘要（网关自身生成的消息，不含密钥）；正常收尾为空
+
+	// 关联键（设计 §8.2，T2.4a）：全部空串语义——取不到就是空。高基数，与 Model
+	// 同一纪律：进日志与存储按行存取，绝不进指标标签。装配层（serve）封顶 256 字节；
+	// SessionSource 标注 SessionID 的来源（见 SessionSource* 常量）。
+	UpstreamRequestID string // 上游响应头 request-id
+	ClientRequestID   string // 入站 x-client-request-id
+	SessionID         string // 回退链：请求头 → metadata.session_id → metadata.user_id
+	SessionSource     string
+	AgentID           string // 以下三个头不在 §8.2 表内，T1.7 白名单与 v1 列已备，一并落值
+	ParentAgentID     string
+	PromptID          string
+	RequestClass      string
+	Traceparent       string
+
+	// 真实 usage（上游给的用量，五类与 anthropic.Usage 一致；取不到为 0——
+	// 请求侧的估算值另在 EstInputTokens）。ToolUses 是本请求**产出**的 tool_use，
+	// ToolResultIDs 是本请求体**携带**的 tool_result 引用；装配层各封顶 256 项。
+	InputTokens        int64
+	OutputTokens       int64
+	CacheReadTokens    int64
+	CacheWrite5mTokens int64
+	CacheWrite1hTokens int64
+	ToolUses           []ToolUse
+	ToolResultIDs      []string
 }
+
+// ToolUse 是一条 tool_use 的身份（telemetry 自有类型——Event 保持自足扁平，
+// 本包不 import protocol）。不含入参：入参是内容，不进事件。
+type ToolUse struct {
+	Index     int
+	ToolUseID string
+	ToolName  string
+}
+
+// SessionSource 是 Event.SessionSource 的取值集合（开放集合：新增来源只加常量）。
+// M4 对账时要能分辨哪些会话键来自推断——来源如实标注，不伪装成确定的。
+const (
+	SessionSourceHeader            = "header"              // 入站 x-claude-code-session-id
+	SessionSourceMetadataSessionID = "metadata_session_id" // 请求体 metadata.session_id
+	SessionSourceMetadataUserID    = "metadata_user_id"    // metadata.user_id 的 _session_<uuid> 段（推断）
+)
 
 // Handler 是总线订阅者。契约（doc.go 同口径）：必须快速返回——单队列顺序分发，
 // 慢订阅者拖住后续所有事件并造成丢弃（有界队列 + 丢弃计数是设计选择，验收 1 依据；

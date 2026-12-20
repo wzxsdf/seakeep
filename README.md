@@ -49,6 +49,12 @@ serve 以 `--data-dir <dir>` 运行后，同一目录可随时查询——serve 
 ./seakeep request 42 --data-dir <dir>            # 单条详情（未找到则明确报错、非零退出）
 ```
 
+`request <id>` 同时显示这条请求的关联键（会话 / Agent / 提示 / 客户端请求 / trace，及上游
+`request-id`）、上游给的真实 tokens（输入 / 输出 / 缓存读 / 缓存写 5m / 1h）与工具调用关系
+（它产出的 tool_use → 哪条请求携带了 tool_result）。会话键按「请求头 → 请求体
+`metadata.session_id` → `metadata.user_id` 的 `_session_<uuid>` 段」依次回退，`--json` 里的
+`session_source` 标明每条键的来源。
+
 每命令缺省为人读表格，`--json` 为机器可读单行 JSON。只存元数据不存内容（ADR-0009）。
 
 ## 开发

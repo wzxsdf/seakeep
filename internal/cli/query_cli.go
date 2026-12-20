@@ -8,6 +8,9 @@ package cli
 //
 // usage/failures 的时间窗口径：本地自然日（--days N 含今日，宿主时区，人已确认），
 // 比「滚动 24h」更贴近「今天花了多少」的直觉；JSON 与表格都诚实标注时区偏移。
+//
+// T2.4a：request <id> 增显示关联键（§8.2）、真实 usage 与 tool_uses（含回链）；
+// usage 聚合里的真实 token 汇总与金额归 T2.4b（本文件暂不动聚合）。
 
 import (
 	"database/sql"
@@ -230,8 +233,14 @@ func runRequest(w io.Writer, opts queryOpts, idArg string) error {
 		}
 		return fmt.Errorf("request: %w", err)
 	}
+	tools, err := store.QueryToolUsesByRequest(db, id)
+	if err != nil {
+		return fmt.Errorf("request: %w", err)
+	}
 	if opts.jsonOut {
-		return writeJSON(w, r)
+		// T2.3 的顶层键原样保留（内嵌提升），tool_uses 作为追加键——既有的
+		// --json 消费方不受影响。
+		return writeJSON(w, requestDetail{RequestRow: r, ToolUses: tools})
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "ID\t%d\n", r.ID)
@@ -252,8 +261,57 @@ func runRequest(w io.Writer, opts queryOpts, idArg string) error {
 	_, _ = fmt.Fprintf(tw, "截断\t%v\n", r.Truncated)
 	_, _ = fmt.Fprintf(tw, "时延ms\t%d\n", r.DurationMS)
 	_, _ = fmt.Fprintf(tw, "首字节\t%v\n", r.FirstByte)
+	// 关联键与真实 usage（T2.4a）：有值才显示——多数请求只带一两个键。
+	for _, kv := range []struct{ label, value string }{
+		{"上游请求ID", r.UpstreamRequestID},
+		{"会话ID", withSource(r.SessionID, r.SessionSource)},
+		{"Agent ID", r.AgentID},
+		{"父 Agent ID", r.ParentAgentID},
+		{"提示ID", r.PromptID},
+		{"请求类别", r.RequestClass},
+		{"客户端请求ID", r.ClientRequestID},
+		{"Traceparent", r.Traceparent},
+	} {
+		if kv.value != "" {
+			_, _ = fmt.Fprintf(tw, "%s\t%s\n", kv.label, kv.value)
+		}
+	}
+	if r.InputTokens != 0 || r.OutputTokens != 0 || r.CacheReadTokens != 0 ||
+		r.CacheWrite5mTokens != 0 || r.CacheWrite1hTokens != 0 {
+		_, _ = fmt.Fprintf(tw, "真实 tokens\t输入 %d / 输出 %d / 缓存读 %d / 缓存写5m %d / 缓存写1h %d\n",
+			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWrite5mTokens, r.CacheWrite1hTokens)
+	}
+	for _, tu := range tools {
+		if tu.RequestID == r.ID {
+			result := "（尚无结果）"
+			if tu.ResultRequestID != 0 {
+				result = fmt.Sprintf("→ 结果见请求 %d", tu.ResultRequestID)
+			}
+			_, _ = fmt.Fprintf(tw, "工具调用\t#%d %s %s %s\n", tu.BlockIndex, tu.ToolUseID, tu.ToolName, result)
+		} else {
+			_, _ = fmt.Fprintf(tw, "工具结果\t%s %s ← 产自请求 %d\n", tu.ToolUseID, tu.ToolName, tu.RequestID)
+		}
+	}
 	if r.Err != "" {
 		_, _ = fmt.Fprintf(tw, "错误\t%s\n", r.Err)
 	}
 	return tw.Flush()
+}
+
+// requestDetail 是 request <id> 的 JSON 形状：RequestRow 的键在顶层（T2.3 形状不变），
+// tool_uses 追加为一个键。
+type requestDetail struct {
+	store.RequestRow
+	ToolUses []store.ToolUseRow `json:"tool_uses"`
+}
+
+// withSource 给会话键附上来源标注（推断来的键要能被一眼认出）；无键时返回空串。
+func withSource(sessionID, source string) string {
+	if sessionID == "" {
+		return ""
+	}
+	if source == "" {
+		return sessionID
+	}
+	return sessionID + "（来源：" + source + "）"
 }
