@@ -7,7 +7,7 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-20（**T2.4a 🔧 PR #21 待审查**——`make check` 六门全绿、真实冒烟两场景全对；
+> 最后更新：2026-12-20（**T2.4a 审查 Approve、PR #21 待合并**——两条 nit 均不阻塞且已处置；
 > 合并只由人完成）
 
 ## 一句话状态
@@ -15,20 +15,21 @@
 **M2 进行中（3/5）**：T2.1 遥测底座 ✅（PR #17 → `4f22fae`）、T2.2 存储 ✅（PR #18 → `f6b1a6a`）、
 **T2.3 查询与 CLI ✅（2026-12-17，PR #19 → `a3955a2`；一轮 Request changes（critical-1 测试挂钟）处置后合并）**
 ——`seakeep usage` / `requests` / `failures` / `request` 四命令可查 SQLite（WAL 并发读，serve 不必停）。
-**T2.4a 关联键与真实 usage 入库 🔧 [PR #21](https://github.com/wzxsdf/seakeep/pull/21) 待审查**
-（分支 `t/T2.4a-keys-usage`，9 个提交）：红 `7c39e4a` 独立 → 绿 `daabf99`（实现 ≈ +710/−75）；
-10 万条写入 1352 → 37.6k–48.7k 行/秒；真实二进制冒烟两场景全对；四个既有迁移测试的改动均已获人
-批准并在 PR 置顶披露。T2.4b 计价待 a 合并后另给计划。M1 ✅ done，tag `v0.1` 已打。
+**T2.4a 关联键与真实 usage 入库 ✅ 审查 Approve、[PR #21](https://github.com/wzxsdf/seakeep/pull/21) 待人合并**
+（分支 `t/T2.4a-keys-usage`）：红 `7c39e4a` 独立 → 绿 `daabf99`（实现 ≈ +710/−75）；10 万条写入
+1352 → 37.6k–48.7k 行/秒（审查者复测 60k–69k）；真实二进制冒烟两场景全对（审查者独立复跑）；四个
+既有迁移测试的改动均已获人批准并在 PR 置顶披露。审查：七条验收全部独立复现、四条变异全被抓、
+无 critical / major；两条 nit 已处置（终树重跑 `make check` 换进 PR 正文；`QueryToolUsesByRequest`
+快照一致性并入挂账）。T2.4b 计价待 a 合并后另给计划。M1 ✅ done，tag `v0.1` 已打。
 
 ## 现在该做什么（照着做即可）
 
-1. **审查 PR #21**（合并前审查，下方模板；审查者与对抗者各一段）。处置审查意见照旧：
-   critical/major 必修，连续 3 次未通过就停。
-2. CI 三平台全绿 + 审查通过后**由人合并**（Agent 不合并自己的 PR）。
-3. 合并后由实现会话落账（任务包 done + 合并哈希、删分支、刷新本看板），然后给 T2.4b 计价计划
-   （≤15 行，等确认再写代码）。
+1. 审查已过（PR #21 **Approve**；两条 nit 均不阻塞、已处置）。**由人合并**（Agent 不合并自己的
+   PR；合并前看一眼 CI 在分支最新提交上仍是绿的）。
+2. 合并后由实现会话落账（任务包 done + 合并哈希、删分支、刷新本看板），然后给 T2.4b 计价计划
+   （≤15 行，等确认再写代码；把挂账里两条「单个只读事务包住」一并纳入）。
 
-### 启动指令（当前任务：T2.4a 审查处置 / 合并后落账）
+### 启动指令（当前任务：T2.4a 合并后落账 → T2.4b 计价计划）
 
 ```text
 你在仓库 E:\githup_kaiyuan/seakeep 工作。开始前完整阅读：
@@ -36,18 +37,20 @@
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T2.4.md 的「T2.4a」节与「证据」节
+5. docs/tasks/T2.4.md 的「T2.4a」节、「T2.4b」节与「证据」节
 
-T2.4a 已开出 PR #21（分支 t/T2.4a-keys-usage），处于「待审查」。本次只做两件事之一：
-（a）人贴来审查意见 → 逐条处置（critical/major 必修；minor/nit 酌情；改既有测试须另行获批准，
-手册 §8.3），推分支、在 PR 上回复并请复审；连续 3 次未通过就停下。
+T2.4a 的 PR #21（分支 t/T2.4a-keys-usage）审查已 Approve（两条 nit 已处置），处于「待合并」。
+本次只做两件事之一：
+（a）人尚未合并 → 不要动分支（不合并、不加提交、不改代码）；若人贴来新的审查意见，按手册处置
+（critical/major 必修；minor/nit 酌情；改既有测试须另行获批准，手册 §8.3），推分支、在 PR 上
+回复并请复审；连续 3 次未通过就停下。
 （b）人告知 PR 已合并 → 落账：切回 main 拉取，任务包状态改 done 并记合并哈希，刷新本看板
 （状态总表对应行、一句话状态、现在该做什么），删除本地与远端分支；然后给 T2.4b 计价的
-≤15 行实现计划，等确认后再写代码。
+≤15 行实现计划（把挂账里两条「单个只读事务包住」一并纳入），等确认后再写代码。
 任何情况下都不要合并 PR。会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做，当前任务 T2.4a → [PR #21](https://github.com/wzxsdf/seakeep/pull/21)）
+### 审查与对抗（合并前做；T2.4a / [PR #21](https://github.com/wzxsdf/seakeep/pull/21) 已审——Approve。下列模板留给 T2.4b 的 PR 回填，届时换掉 PR 号与任务包节名）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
@@ -90,7 +93,7 @@ T2.4a 已开出 PR #21（分支 t/T2.4a-keys-usage），处于「待审查」。
 | T2.1 遥测底座 | ✅ done | PR #17 已合并（2026-12-15 → `4f22fae`，merge 非 squash）：`internal/telemetry` 有界总线（Publish 永不阻塞、丢弃精确计数、Close 排空）+ 7 指标独立 Registry（标签 ⊆ {code,stream,kind}，模型名不进标签）+ slog JSON 请求日志；serve `/metrics` 本地端点 + recordAdapter 双路（同步录制保 T1.7 不丢行 / 遥测走总线）；core `RequestInfo.FirstByte`（零 hook 零包装）；覆盖率 telemetry **98.1%** / record 96.9% / core 92.1% / cli 74.7%，实现 **+504/−47**；审查：一轮 Request changes → 处置 `326df00`（critical-1 gate 化重写 `-race -count=30` 0 败 + CI 四门全绿、major-1 白名单补 prometheus/common + client_model、minor-1/2 数字更正入 gotchas、nit-1 采纳为流程先例、nit-2 留观察、nit-3 随 critical 消除）；**挂账兑现 2 件**（T1.6 nit-1 helper 抽 `testing_helpers_test.go` 纯移动 §8.3 披露、T1.7 复审 nit 截断标记按脱敏后长度两方向回归）；冒烟（真实二进制 + mock：200 流 / 502 两路径）全对 |
 | T2.2 存储 | ✅ done | PR #18 已合并（2026-12-16 → `f6b1a6a`，merge）：`internal/hub/store`——schema_migrations 严格递增迁移器 + v1.sql 内嵌（requests 一表 + §8.2 关联键列可空备好 + 三索引；范围裁剪显式记录）；单写者批量 500 行/200ms；claim.db BEGIN EXCLUSIVE 独占哨兵（双 serve 第二进程 300ms 内清晰报错，OS 锁随进程死亡自动释放）；WAL + synchronous=NORMAL；保留期 14 天（开库 + 每小时）；Handle 有界入队丢弃计数；serve `--data-dir`（默认关，closer 顺序 bus→store）；覆盖率 store **84.2%**；四验收全过（10 万条 1352 行/秒 p99 批时延 413ms 入证据节、强杀 WAL 恢复、双 serve、占位 v2 升级）；**红阶段测试独立成提交（nit-1 先例首兑现）**；脚手架/时序缺陷 5 处实测修复（任务包证据节）；审查：一轮 Request changes → 处置 `ead47f0`（**critical-1 生产二进制 sqlite 驱动未注册 `--data-dir` 即死**——门禁盲区：测试自 import 驱动+交叉编译不运行+本 PR 缺真实冒烟节，修复后三步冒烟复验；minor-1 时延样本封顶 4096、nit-1 gate sync.Once 兜底快红、nit-2 BatchSize 上限 1310 装配期拒绝、nit-3 看板文案）；「真实二进制冒烟」恢复为 PR 固定节（先例回填） |
 | T2.3 查询与 CLI | ✅ done | PR #19 已合并（2026-12-17 → `a3955a2`，merge）：store 读侧 `queries.go`——OpenReadOnly（os.Stat 防只读静默建空库）+ 四查询具名 SQL 常量（EXPLAIN 断言引用同源常量防漂移）+ 失败口径集中一处（status>=400 或 =0）+ 分位数内存排序（诚实局限）；cli 四子命令（本地自然日窗口含今日、表格/`--json` 双形态、tabwriter stdlib 零新依赖、request 未找到 exit=1）；failures 经 `INDEXED BY` 钉走 `idx_requests_status`（优化器自由选择倾向 ts 索引，探针实证；TEMP B 树排序代价可接受）；实现 **+493 −2**、红提交独立（`fc88108` +590）；真实冒烟固定节：serve 不停六次查询 exit=0（WAL 并发读）、时区偏移诚实标注；审查：一轮 Request changes → 处置 `928b902`（**critical-1 cli 测试包级挂钟**——每日 00:00–03:00 days:1 窗口必红，审查者三次独立复现；同 PR 的 store 侧固定时钟做对了、cli 侧没照抄，挂钟坑第 3 次复发入 gotchas；变异 M1/M2 双双被抓——防漂移机制经对抗实证；nit-1/nit-2 记挂账） |
-| T2.4a 关联键与真实 usage 入库 | 🔧 **PR #21 待审查** | 分支 `t/T2.4a-keys-usage`（9 个提交）：红 `7c39e4a`（四包编译红）→ 绿 `daabf99`（实现 ≈ +710/−75）；协议层 `ResponseFacts`（只解析三类事件不累积正文）+ 非流式 `ParseResponse`；core `RequestInfo` 增上游 request-id / usage / tool_use；迁移 **v2**（requests 加 7 列 + `tool_uses` 表，回链首个携带者胜出）；插入改单事务逐行预编译——10 万条 **1352 → 37.6k–48.7k 行/秒**、批 p99 413 → 35–80ms；会话键三级回退 + `session_source`；`request <id>` 显示新字段；fuzz 172 万次 0 失败；真实冒烟两场景全对（含 v1 旧库升级）；`make check` 六门全绿；**§8.3 披露四个既有迁移测试的改动（均经人批准，PR 置顶）**——后两个是实现期才发现受波及（任务包初判有误） |
+| T2.4a 关联键与真实 usage 入库 | 🔧 **审查 Approve，PR #21 待合并** | 分支 `t/T2.4a-keys-usage`：红 `7c39e4a`（四包编译红）→ 绿 `daabf99`（实现 ≈ +710/−75）；协议层 `ResponseFacts`（只解析三类事件不累积正文）+ 非流式 `ParseResponse`；core `RequestInfo` 增上游 request-id / usage / tool_use；迁移 **v2**（requests 加 7 列 + `tool_uses` 表，回链首个携带者胜出）；插入改单事务逐行预编译——10 万条 **1352 → 37.6k–48.7k 行/秒**、批 p99 413 → 35–80ms；会话键三级回退 + `session_source`；`request <id>` 显示新字段；fuzz 172 万次 0 失败；真实冒烟两场景全对（含 v1 旧库升级）；`make check` 六门全绿；**§8.3 披露四个既有迁移测试的改动（均经人批准，PR 置顶）**——后两个是实现期才发现受波及（任务包初判有误）；审查：**Approve**（评论承载）——七条验收独立复现、四条变异全被抓（M1 usage 合并 / M2 回链 first-wins / M3 消费侧索引 / M4 回退链中段），审查者复测写入 60k–69k 行/秒、fuzz 185 万次 0 失败；nit-1（PR 正文 `make check` 快照过期）终树重跑已换、nit-2（`QueryToolUsesByRequest` 双查询不共享快照）并入挂账 |
 
 ## 挂账与待决
 
@@ -109,7 +112,7 @@ T2.4a 已开出 PR #21（分支 t/T2.4a-keys-usage），处于「待审查」。
 - **T1.6 审查 nit-1（挂账）**：契约测试复用同包行为测试文件的 10 个 helper（`mustURL`/`startProxy`/`newCaptureUpstream`/`sseFrame`/`readFrameArrivals` 等），行为层重构获授权、会连带契约层编译失败 → ✅ 已随 T2.1 兑现：11 个跨文件 helper 抽到中立文件 `testing_helpers_test.go`（纯移动，§8.3 披露）
 - **T2.1 审查 nit-1（流程先例，2026-12-15 采纳）**：红阶段测试独立提交（T1.4–T1.7b 先例）——T2.1 测试与实现同提交致红证据不可由提交史复核，**T2.2 起恢复**
 - count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
-- **T2.3 审查 nit-1（挂账，归 T2.4b）**：QueryUsage 的聚合与时延是两条独立 SQL（各自 WAL 快照），窗口边界毫秒级并发写入时结果可能相差个别行——严格一致用单个只读事务包住；个人流量无实际影响；T2.4b 给 usage 聚合加真实 token/金额时一并处理
+- **T2.3 审查 nit-1（挂账，归 T2.4b）**：QueryUsage 的聚合与时延是两条独立 SQL（各自 WAL 快照），窗口边界毫秒级并发写入时结果可能相差个别行——严格一致用单个只读事务包住；个人流量无实际影响；T2.4b 给 usage 聚合加真实 token/金额时一并处理；**T2.4a 审查 nit-2 同族并入（2026-12-20）**：`store.QueryToolUsesByRequest` 的产出侧 / 消费侧两条查询同样各取一次快照——同一个修法，T2.4b 一并包住
 - T2.3 审查 nit-2：usage/failures 的 --days 无上界（--days 100000 语义只是「since 很早」，保留期已清理，无害）——已记录，无需处理
 - **PR #20（主线杂项，非任务包；2026-12-19 合并 → `588e281`）**：C2 契约测试抗 CI 噪声——2026-12-16 macos CI 单点红（`TestContract_C2_StreamNotBuffered` 的 5 ms 绝对阈值把 runner 调度噪声误判成「网关缓冲流」，本地实测滞后 max 1.2 ms）；失败线改为从被测属性推导（一个帧间隔 + 相邻到达交错断言），不删不跳过契约测试，§8.3 已在 PR 置顶披露；时间敏感家族第 4 例已入 gotchas
 - **T2.2 吞吐归因更正（2026-12-20，T2.4a 计划期探针）**：1352 行/秒的瓶颈是「多行 VALUES + 编号占位符 `?N`」的语句形态，不是 modernc 的 INSERT 本身——逐行（预编译）插入快约 45 倍（本机探针，非基准）→ **T2.4a 已重测：37.6k–48.7k 行/秒（三轮基准），T6.1 基线以任务包证据节为准**
