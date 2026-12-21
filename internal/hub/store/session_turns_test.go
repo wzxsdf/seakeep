@@ -80,6 +80,11 @@ func TestExplain_SessionTurnsPlan(t *testing.T) {
 	seedQueryDB(t, dir, usageFixture())
 	db := mustOpenReadOnly(t, dir)
 
+	// 防漂移牙齿（T2.5a 审查 nit-1 写实，注释随 T2.5b §8.3 披露）：本断言钉的是
+	// 「查询与 idx_requests_session 的显式绑定」——去掉 INDEXED BY 时优化器在此
+	// 数据分布下也会自然选同一索引（断言不红）；真正会响的机制是「索引被删 →
+	// INDEXED BY 引用报错、查询响亮失败」。T2.3 failures 那条的牙齿才是
+	// 「优化器漂移先红」——两处机制不同，都有效。
 	plan := explainPlan(t, db, sqlSessionTurns, "sess-a", 1, 2)
 	if !strings.Contains(plan, "idx_requests_session") {
 		t.Fatalf("逐轮查询未走 idx_requests_session\nplan:\n%s\nquery:\n%s", plan, sqlSessionTurns)

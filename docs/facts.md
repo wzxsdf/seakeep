@@ -11,6 +11,7 @@
 | 2026-12-14 | 智谱 BigModel 的 Anthropic 兼容端点在 403 时返回**非标准信封** `{"error":{"type":"forbidden","message":"…"}}`（无 Anthropic 的 `{"type":"error","error":{…}}` 外层）——C7「错误体原样透传」正是为这类上游差异设计，网关不包壳 | T1.8 录制取证（golden `bigmodel-403-forbidden-20261214.json`） |
 | 2026-12-20 | 智谱 BigModel 的 Anthropic 兼容端点（`glm-5.3`，流式）usage 的分布与官方不同：`message_start.usage` 为 `{"input_tokens": 0, "output_tokens": 0}`（输入不在首事件），真实用量到 `message_delta.usage` 才出现——`input_tokens`、`output_tokens`、`cache_read_input_tokens`，并带官方流事件没有的 `server_tool_use`、`service_tier` 字段；**没有** `cache_creation_input_tokens`，也没有 `cache_creation` 细分对象。事件序列 `message_start → ping → content_block_* … → message_delta → message_stop`（每流 1 个 ping）。含义：网关侧采集 usage 必须合并 `message_start` 与 `message_delta`（非零字段覆盖），且缓存写字段可能整体缺失（计价时按 0，不臆造）。非流式形态未取证 | T1.8 金样本复读（`testdata/golden/glm53-docsum-{short,long}-20261214.sse`，2 条真实流，人已批准入库） |
 | 2026-12-20 | 真实 Claude Code 请求体的 `metadata` 除 `user_id` 外还带独立字段：`session_id`（UUID）、`account_uuid`（样本中为空串）、`device_id`（64 位十六进制）、`cc_entrypoint`（样本值 `sdk-cli`）。**仅 1 个会话的观察，非官方契约**；`user_id` 在样本里已被人工脱敏，其内嵌格式本仓库未取证 | T1.8 金样本复读（`testdata/golden/claude-code-request-skeleton-20261214.json`） |
+| 2026-12-21 | Anthropic prompt caching 官方参数（T2.5b 配置表与 TTL 判定的依据）：`cache_control` 断点**每请求至多 4 个**（显式断点与顶层自动缓存共享额度，超限 400）；缓存前缀层级 `tools → system → messages`；**默认 TTL 5 分钟、可选 1 小时**（`cache_control.ttl`），**生命周期从写入/读取该条目的请求开始计时、命中即免费刷新**（生成响应的耗时也计入 TTL——「从响应结束算 5 分钟」是常见误读）；写价 **1.25×**（5m）/ **2×**（1h）基础输入价、读价标准 **0.1×**（逐模型例外：Fable/Mythos 5.1–5.2 = 0.025×、Opus/Sonnet 5.5 = 0.05×）；**最小可缓存长度逐模型不同（512–4096 tokens）**，低于下限**不报错、静默不缓存**（usage 两项缓存字段同时为 0 可作判据）；断点回看窗口 20 块。对 hint 判定的含义：网关只见收尾时刻间隔——它超 TTL 是「真过期」的充分不必要条件（不误报、可能漏报） | [官方 Prompt caching 文档](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)（当日取证） |
 
 | - | - | --- |
 | 2026-12-08 | 网关兼容性契约 C1–C14 全部条目（[01 §3](01-设计构想.md#3-规范性依据网关兼容性契约)） | code.claude.com《LLM gateway compatibility guide》 |
@@ -29,7 +30,7 @@
 1. ~~经自定义 base URL 时，Claude Code 是否发送 `x-client-request-id`；会话头与 OTel `session.id` 是否同值~~ **第一半已核实（2026-12-14，T1.8 录制取证）**：`x-client-request-id` 与 `x-claude-code-prompt-id` **不发送**，`x-claude-code-session-id` 发送（UUID）；**第二半（与 OTel `session.id`/`prompt.id` 同值比对）挂 T2.x**——需 OTel 侧数据，本任务环境未开启 OTel（无 `traceparent`）。取证方法：`seakeep serve --record-content` 录制真实会话，查录制行白名单头字段。
 2. ~~SDK v2 对 `ping` 事件的解码处理方式（联合类型里没有 ping）。~~ ✅ 已核实（2026-12-09，见上表；结论：通用流包装层显式丢弃，联合类型本就不含它）。
 3. 上游 TPM 的计数口径（哪些 token 计入）。→ T3.6，查官方限流文档。
-4. 各家 `cache_control` 断点数量上限、最小可缓存前缀、价格倍率。→ T2.5，查官方文档，做成可配置表而非硬编码。
+4. ~~各家 `cache_control` 断点数量上限、最小可缓存前缀、价格倍率。~~ **Anthropic 官方已结账（2026-12-21，见上表事实；配置表 `internal/hub/cachehealth/profiles.go`）**。其余各家（Anthropic 兼容端点）随接入逐家取证：BigModel 已知 usage 无 `cache_creation` 细分（2026-12-20 事实），TTL 取值差异未取证——`check --direct`（T6）的实测结果是剩余部分的自然产出。
 5. OpenAI Chat Completions 流式响应是否需要 `stream_options.include_usage` 才带 usage。→ 做 OpenAI 适配层时。
 6. Codex、Gemini CLI 的 OTel 配置入口（本次其文档不可达）。→ M4。
 7. LiteLLM 价格 JSON 的许可条款（GitHub 显示 NOASSERTION）。→ 未核实前不随二进制分发，只支持用户本地导入。

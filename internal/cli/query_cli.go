@@ -366,6 +366,7 @@ func runCacheSession(w io.Writer, db *sql.DB, opts queryOpts, session string, si
 		return fmt.Errorf("cache: 库中不存在会话 %s 在窗口内的请求（--days 调整窗口；可用 seakeep requests 查看记录）", session)
 	}
 	diffs := make([]cachehealth.TurnDiff, len(turns))
+	hints := make([]cachehealth.Hint, len(turns))
 	var prev cachehealth.Turn
 	var usageRows int
 	var sumsInput, sumsRead, sumsW5, sumsW1 int64
@@ -373,6 +374,14 @@ func runCacheSession(w io.Writer, db *sql.DB, opts queryOpts, session string, si
 		cur := turnFacts(turns[i])
 		if i > 0 {
 			diffs[i] = cachehealth.DiffTurns(prev, cur)
+			// TTL 提示（T2.5b）：TTL 取上一轮写入类型；间隔 = 两轮收尾 ts 之差
+			//（官方生命周期从请求开始计时——收尾间隔是充分不必要条件，见 cachehealth/hint.go）。
+			hints[i] = cachehealth.HintFor(cachehealth.HintInput{
+				Messages:    diffs[i].Messages,
+				Gap:         turns[i].Time.Sub(turns[i-1].Time),
+				PrevWrite5m: turns[i-1].CacheWrite5mTokens,
+				PrevWrite1h: turns[i-1].CacheWrite1hTokens,
+			})
 		}
 		t := &turns[i]
 		if t.InputTokens+t.OutputTokens+t.CacheReadTokens+t.CacheWrite5mTokens+t.CacheWrite1hTokens > 0 {
@@ -392,7 +401,7 @@ func runCacheSession(w io.Writer, db *sql.DB, opts queryOpts, session string, si
 			HitRate: rateJSON(rate, rateOK),
 		}
 		for i := range turns {
-			out.Turns[i] = cacheTurnRow{SessionTurn: turns[i], Diff: diffs[i]}
+			out.Turns[i] = cacheTurnRow{SessionTurn: turns[i], Diff: diffs[i], Hint: hintJSON(hints[i])}
 		}
 		return writeJSON(w, out)
 	}
@@ -402,13 +411,13 @@ func runCacheSession(w io.Writer, db *sql.DB, opts queryOpts, session string, si
 		since.Format("2006-01-02 15:04"), until.Format("2006-01-02 15:04"), since.Format("-07:00"))
 	_, _ = fmt.Fprintf(tw, "轮数\t%d（计命中率 %d）\n", len(turns), usageRows)
 	_, _ = fmt.Fprintf(tw, "命中率\t%s\n", rateText(rate, rateOK))
-	_, _ = fmt.Fprintln(tw, "ID\t时间\t状态\t输入\t缓存读\t写5m\t写1h\t变化层")
+	_, _ = fmt.Fprintln(tw, "ID\t时间\t状态\t输入\t缓存读\t写5m\t写1h\t变化层\t提示")
 	for i := range turns {
 		t := &turns[i]
-		_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n",
 			t.ID, t.Time.Format("01-02 15:04:05"), t.Status,
 			t.InputTokens, t.CacheReadTokens, t.CacheWrite5mTokens, t.CacheWrite1hTokens,
-			diffLabel(i, diffs[i]))
+			diffLabel(i, diffs[i]), hintLabel(hints[i]))
 	}
 	return tw.Flush()
 }
@@ -472,6 +481,46 @@ func diffLabel(i int, d cachehealth.TurnDiff) string {
 	return "无变化"
 }
 
+// hintJSON 把判定转成输出形态（不适用为 nil）。
+func hintJSON(h cachehealth.Hint) *hintBody {
+	if !h.Expired {
+		return nil
+	}
+	return &hintBody{Expired: true, TTL: ttlWire(h.TTL)}
+}
+
+// ttlWire 是 TTL 的线协议名（cache_control 的取值）。
+func ttlWire(d time.Duration) string {
+	switch d {
+	case 5 * time.Minute:
+		return "5m"
+	case time.Hour:
+		return "1h"
+	default:
+		return d.String()
+	}
+}
+
+// hintLabel 是逐轮表格的提示列文案（JSON 里是结构化 hint 键）。
+func hintLabel(h cachehealth.Hint) string {
+	if !h.Expired {
+		return "—"
+	}
+	return "疑似过期（> TTL " + ttlCN(h.TTL) + "）"
+}
+
+// ttlCN 是 TTL 的人读文案。
+func ttlCN(d time.Duration) string {
+	switch d {
+	case 5 * time.Minute:
+		return "5 分钟"
+	case time.Hour:
+		return "1 小时"
+	default:
+		return d.String()
+	}
+}
+
 // cacheSummary 是 cache --json（聚合形态）的形状：命中率为 null 表示窗口内
 // 没有带 usage 的请求（「无法计」不伪装成 0%）。
 type cacheSummary struct {
@@ -506,6 +555,13 @@ type cacheTimeline struct {
 type cacheTurnRow struct {
 	store.SessionTurn
 	Diff cachehealth.TurnDiff `json:"diff"`
+	Hint *hintBody            `json:"hint"` // null = 无提示（「不提示」不伪装成 false 条目）
+}
+
+// hintBody 是 hint 的 JSON 形态：TTL 用线协议名（5m / 1h），机器可读。
+type hintBody struct {
+	Expired bool   `json:"expired"`
+	TTL     string `json:"ttl"`
 }
 
 func runRequests(w io.Writer, opts queryOpts) error {

@@ -9,5 +9,5 @@
 | E2 | 断流与 TTFT 抖动下的表现 | T3.11 | planned |
 | E3 | 客户端重试 × 网关重试的叠乘与治理 | T3.7 | planned |
 | E4 | 真实 Claude Code + `seakeep mock` 假上游（零 token 成本端到端） | T3.11 | planned |
-| E5 | 缓存未命中归因（分层 diff） | T2.5 | planned |
+| E5 | 缓存未命中归因（分层 diff） | T2.5 | **部分完成**（mock 管线验证 2026-12-21；真实会话对照待人跑后回填） |
 | E6 | Agent 韧性三组对比（裸 SDK / 经网关 / 自处理） | T5.6 | planned |
