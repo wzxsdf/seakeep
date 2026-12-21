@@ -16,8 +16,8 @@
 实时进度看板：**[docs/PROGRESS.md](docs/PROGRESS.md)**（当前在哪、下一步做什么、可直接粘贴的
 启动指令；每个任务会话结束由编码 Agent 刷新）。里程碑路线图见
 [docs/02-实施计划.md](docs/02-实施计划.md)。当前真实可用的子命令：`serve`（透明代理）与
-`mock`（脚本化假上游），以及查询四命令 `usage` / `requests` / `failures` / `request`（M2）；
-`chaos` / `lab` / `check` / `agent` 仍是占位桩——这是刻意的诚实，不是遗漏。
+`mock`（脚本化假上游），以及查询五命令 `usage` / `requests` / `failures` / `request` /
+`cache`（M2）；`chaos` / `lab` / `check` / `agent` 仍是占位桩——这是刻意的诚实，不是遗漏。
 
 ## 30 秒试用（M1：透明管道）
 
@@ -48,6 +48,8 @@ serve 以 `--data-dir <dir>` 运行后，同一目录可随时查询——serve 
 ./seakeep requests --data-dir <dir> --limit 20          # 最近请求（id 是跨进程稳定的行号）
 ./seakeep failures --data-dir <dir>                     # 失败请求：status>=400 或未达上游
 ./seakeep request 42 --data-dir <dir>                   # 单条详情（未找到则明确报错、非零退出）
+./seakeep cache --data-dir <dir>                        # 缓存健康：窗口命中率与按会话拆分
+./seakeep cache --data-dir <dir> --session <id>         # 逐轮时间线（每轮标注相邻请求的变化层）
 ```
 
 `request <id>` 同时显示这条请求的关联键（会话 / Agent / 提示 / 客户端请求 / trace，及上游
@@ -76,6 +78,13 @@ JSON（UTF-8），二进制不内置任何厂商价格：
 并指出哪个模型哪个字段（命令非零退出）。`--json` 追加的 `cost` 键：`currency` /
 `estimated_total` / `priced_requests` / `unpriced_requests` / `by_model`（不在价格表里的模型其
 `estimated_amount` 为 `null`）；不带 `--prices` 时 `cost` 为 `null`。
+
+`cache` 回答「缓存怎样」：窗口命中率 = 缓存读 ÷（未缓存输入 + 缓存读 + 缓存写 5m/1h），
+只统计拿到上游 usage 的请求（`--json` 的 `hit_rate` 在无可计请求时为 `null` 不是 0）；
+按会话拆分与 `--session` 逐轮时间线里，每轮标注相邻两次请求的**变化层**（system / tools 变化、
+对话仅追加 / 前缀变化）——依据是网关对请求体算的分层**结构哈希**：只存 16 位截短 SHA-256、
+不存内容也不可反推（ADR-0009）；哈希序列每层最多 256 项（保留前缀），超长对话尾部未比对时
+逐轮结果如实标注 `tail_unverified`。
 
 每命令缺省为人读表格，`--json` 为机器可读单行 JSON。只存元数据不存内容（ADR-0009）。
 

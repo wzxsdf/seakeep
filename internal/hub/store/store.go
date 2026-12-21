@@ -15,6 +15,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -271,7 +272,8 @@ func (s *Store) writer(q chan telemetry.Event) {
 
 // insertColumns 与 requests 表的列一一对应（顺序敏感；id 是自增 rowid，不在这里）：
 // 18 个 v1 事实列 + 7 个 v1 建好、T2.4a 起填值的 §8.2 关联键列 + 7 个 v2 列
-// （upstream_request_id / session_source / 真实 usage 五项）。
+// （upstream_request_id / session_source / 真实 usage 五项）+ 6 个 v3 列
+// （分层身份哈希三列 + 三个实际项数，T2.5a）。
 var insertColumns = []string{
 	"req_id", "ts", "method", "path", "query", "model", "stream", "status",
 	"req_bytes", "resp_bytes", "resp_content_type", "est_input_tokens", "events",
@@ -280,11 +282,12 @@ var insertColumns = []string{
 	"client_request_id", "traceparent",
 	"upstream_request_id", "session_source",
 	"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens",
+	"system_hashes", "system_total", "tools_hashes", "tools_total", "message_hashes", "message_total",
 }
 
 // colsPerRow 是每行 INSERT 的占位符数（= len(insertColumns)，注释即契约；
 // TestInsertColumnsContract 钉住）。
-const colsPerRow = 32
+const colsPerRow = 38
 
 // maxBatchRows 是批大小的安全上限。T2.4a 改逐行预编译后单条语句不再触及 SQLite
 // 的变量上限，但批次内存随 BatchSize 线性增长——保留上限作为有界性护栏，数值
@@ -467,6 +470,18 @@ func eventArg(e *telemetry.Event, col int) any {
 		return e.CacheWrite5mTokens
 	case 31:
 		return e.CacheWrite1hTokens
+	case 32:
+		return hashesJSON(e.SystemHashes)
+	case 33:
+		return e.SystemTotal
+	case 34:
+		return hashesJSON(e.ToolsHashes)
+	case 35:
+		return e.ToolsTotal
+	case 36:
+		return hashesJSON(e.MessageHashes)
+	case 37:
+		return e.MessageTotal
 	default:
 		// 不可达：args 的长度就是 colsPerRow。不 panic——写者 goroutine 崩溃会连带
 		// 整个 serve（遥测绝不使请求失败）；列数契约由 TestInsertColumnsContract 钉住。
@@ -479,6 +494,16 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// hashesJSON 把分层哈希序列编码为 JSON 数组文本（v3 的 TEXT 列）。nil 与空序列
+// 都输出 '[]'——「无信息」的存储形态，绝不输出 null。
+func hashesJSON(hashes []string) string {
+	if len(hashes) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(hashes) // []string 的 Marshal 永不失败
+	return string(b)
 }
 
 // cleanup 删除早于 cutoff（unix nano）的请求行及其 tool_uses 子行，返回删除的

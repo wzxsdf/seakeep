@@ -10,6 +10,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -362,6 +363,42 @@ const (
 	sqlToolUsesConsumed = `SELECT ` + toolUseColumns + ` FROM tool_uses WHERE result_request_id = ? ORDER BY id`
 )
 
+// sqlSessionTurns 取一个会话在窗口内的逐轮（ts 升序；缓存健康的分层 diff 输入，
+// T2.5a）。INDEXED BY 显式钉走 idx_requests_session——v1 建表注释写明的用途就是
+// 「会话时间线（T2.3/T2.5）」；窗口过滤与排序在会话行上进行（个人规模可接受）。
+// 走线由 TestExplain_SessionTurnsPlan 钉死（同源常量）。
+const sqlSessionTurns = `SELECT id, ts, status, model,
+	input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+	system_hashes, system_total, tools_hashes, tools_total, message_hashes, message_total
+	FROM requests INDEXED BY idx_requests_session
+	WHERE session_id = ? AND ts >= ? AND ts < ? ORDER BY ts`
+
+// usageCond 是「拿到上游 usage」的判定（T2.5a 命中率口径 1 的进集：失败/无 usage
+// 的行计入请求数、不入命中率的分子分母）。
+const usageCond = "(input_tokens + output_tokens + cache_read_tokens + cache_write_5m_tokens + cache_write_1h_tokens) > 0"
+
+// sqlCacheAgg 聚合窗口的缓存概览（T2.5a）：总请求数、有 usage 的请求数、以及**有
+// usage 行**的四项输入侧 token 合计（命中率口径的分母分子，拍板口径 1——分母 =
+// 未缓存输入 + 缓存读 + 两类缓存写，输出不进分母）。范围扫描走 ts 索引，走线由
+// TestExplain_CacheSummaryPlans 钉死。
+const sqlCacheAgg = `SELECT COUNT(*),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN input_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_read_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_write_5m_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_write_1h_tokens ELSE 0 END), 0)
+	FROM requests WHERE ts >= ? AND ts < ?`
+
+// sqlCacheBySession 同口径按会话拆分（空会话键的行不进）。聚合与 sqlUsageByModel
+// 同款：ts 范围扫描 + 临时 B 树分组——个人流量规模可接受。
+const sqlCacheBySession = `SELECT session_id, COUNT(*),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN input_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_read_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_write_5m_tokens ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN ` + usageCond + ` THEN cache_write_1h_tokens ELSE 0 END), 0)
+	FROM requests WHERE ts >= ? AND ts < ? AND session_id != '' GROUP BY session_id ORDER BY session_id`
+
 // ToolUseRow 是 tool_uses 表一行的读侧投影（只含身份，无内容）。
 type ToolUseRow struct {
 	RequestID       int64  `json:"request_id"` // 产出该 tool_use 的 requests.id
@@ -407,4 +444,126 @@ func queryToolUses(q querier, query string, id int64) ([]ToolUseRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// SessionTurn 是会话逐轮视图的一行（T2.5a）：一行 = 一次请求；分层哈希从 v3 列
+// 解析回来（'[]' → 空切片 =「无信息」，消费方不得解读为「无变化」）。
+type SessionTurn struct {
+	ID     int64     `json:"id"` // 库内主键（rowid），见 RequestRow.ID
+	Time   time.Time `json:"time"`
+	Status int64     `json:"status"` // 0 = 未达上游
+	Model  string    `json:"model"`
+
+	InputTokens        int64 `json:"input_tokens"`
+	OutputTokens       int64 `json:"output_tokens"`
+	CacheReadTokens    int64 `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64 `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64 `json:"cache_write_1h_tokens"`
+
+	SystemHashes  []string `json:"system_hashes"`
+	SystemTotal   int      `json:"system_total"`
+	ToolsHashes   []string `json:"tools_hashes"`
+	ToolsTotal    int      `json:"tools_total"`
+	MessageHashes []string `json:"message_hashes"`
+	MessageTotal  int      `json:"message_total"`
+}
+
+// QuerySessionTurns 返回一个会话在 [since, until) 内的逐轮（ts 升序）。不存在或
+// 窗口无数据返回空切片（非 nil——JSON 输出 [] 而非 null）。单条查询自带单快照，
+// 无需 readTx（快照一致性只在多条查询间才需要）。
+func QuerySessionTurns(db *sql.DB, session string, since, until time.Time) ([]SessionTurn, error) {
+	rows, err := db.Query(sqlSessionTurns, session, since.UnixNano(), until.UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("store: 会话逐轮查询: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]SessionTurn, 0, 8)
+	for rows.Next() {
+		var t SessionTurn
+		var tsNano int64
+		var sysJSON, toolJSON, msgJSON string
+		if err := rows.Scan(&t.ID, &tsNano, &t.Status, &t.Model,
+			&t.InputTokens, &t.OutputTokens, &t.CacheReadTokens, &t.CacheWrite5mTokens, &t.CacheWrite1hTokens,
+			&sysJSON, &t.SystemTotal, &toolJSON, &t.ToolsTotal, &msgJSON, &t.MessageTotal); err != nil {
+			return nil, fmt.Errorf("store: 会话逐轮扫描: %w", err)
+		}
+		t.Time = time.Unix(0, tsNano)
+		if t.SystemHashes, err = parseHashes(sysJSON); err != nil {
+			return nil, fmt.Errorf("store: 会话逐轮 system_hashes (id=%d): %w", t.ID, err)
+		}
+		if t.ToolsHashes, err = parseHashes(toolJSON); err != nil {
+			return nil, fmt.Errorf("store: 会话逐轮 tools_hashes (id=%d): %w", t.ID, err)
+		}
+		if t.MessageHashes, err = parseHashes(msgJSON); err != nil {
+			return nil, fmt.Errorf("store: 会话逐轮 message_hashes (id=%d): %w", t.ID, err)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// parseHashes 解码 v3 列的 JSON 数组文本（'[]' → 空非 nil 切片）。
+func parseHashes(s string) ([]string, error) {
+	out := []string{}
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("store: 解析哈希序列 %q: %w", s, err)
+	}
+	return out, nil
+}
+
+// CacheSummary 是一个窗口的缓存概览（T2.5a）。四项 token 合计与 BySession 都只统计
+// **有 usage** 的行（usageCond；命中率口径 1）——失败/无 usage 的行只计入 Requests。
+type CacheSummary struct {
+	Since              time.Time        `json:"since"`
+	Until              time.Time        `json:"until"`
+	Requests           int64            `json:"requests"`
+	UsageRequests      int64            `json:"usage_requests"`
+	InputTokens        int64            `json:"input_tokens"`
+	CacheReadTokens    int64            `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64            `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64            `json:"cache_write_1h_tokens"`
+	BySession          []CacheBySession `json:"by_session"` // session_id 升序；空窗为 []
+}
+
+// CacheBySession 是一个会话的缓存概览（CacheSummary.BySession 的一行）。
+type CacheBySession struct {
+	SessionID          string `json:"session_id"`
+	Requests           int64  `json:"requests"`
+	UsageRequests      int64  `json:"usage_requests"`
+	InputTokens        int64  `json:"input_tokens"`
+	CacheReadTokens    int64  `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64  `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64  `json:"cache_write_1h_tokens"`
+}
+
+// QueryCacheSummary 聚合 [since, until) 的缓存概览。聚合与按会话两条查询在一个
+// 只读事务里取同一快照（T2.3 nit-1 的教训从写第一版就兑现），两者构造上一致。
+func QueryCacheSummary(db *sql.DB, since, until time.Time) (CacheSummary, error) {
+	cs := CacheSummary{Since: since, Until: until}
+	err := readTx(db, func(q querier) error {
+		if err := q.QueryRow(sqlCacheAgg, since.UnixNano(), until.UnixNano()).
+			Scan(&cs.Requests, &cs.UsageRequests, &cs.InputTokens, &cs.CacheReadTokens,
+				&cs.CacheWrite5mTokens, &cs.CacheWrite1hTokens); err != nil {
+			return fmt.Errorf("store: 缓存概览聚合: %w", err)
+		}
+		rows, err := q.Query(sqlCacheBySession, since.UnixNano(), until.UnixNano())
+		if err != nil {
+			return fmt.Errorf("store: 缓存概览按会话: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		cs.BySession = make([]CacheBySession, 0, 8)
+		for rows.Next() {
+			var b CacheBySession
+			if err := rows.Scan(&b.SessionID, &b.Requests, &b.UsageRequests, &b.InputTokens,
+				&b.CacheReadTokens, &b.CacheWrite5mTokens, &b.CacheWrite1hTokens); err != nil {
+				return fmt.Errorf("store: 缓存概览按会话扫描: %w", err)
+			}
+			cs.BySession = append(cs.BySession, b)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return cs, err
+	}
+	return cs, nil
 }

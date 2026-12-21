@@ -13,6 +13,9 @@ package cli
 // T2.4b：usage 增真实 token 的窗口合计与按模型拆分；带 --prices 时按价格表出估算金额
 //（金额一律标「估算」，库里只存 token、查询时算；不在价格表里的模型单列为未计价，
 // 不按 0 计）。--json 只追加键，既有消费方不受影响。
+// T2.5a：cache 子命令——窗口命中率（口径见 internal/hub/cachehealth）与按会话拆分；
+// --session 出逐轮时间线（相邻轮分层 diff 的变化层判定）。判定与命中率都是对已入库
+// 元数据的只读计算，不触碰转发路径。
 
 import (
 	"database/sql"
@@ -20,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -27,17 +31,19 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wzxsdf/seakeep/internal/hub/cachehealth"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
 	"github.com/wzxsdf/seakeep/internal/pricing"
 )
 
-// queryOpts 是四个查询子命令共享的参数（各命令持有独立实例，flag 注入）。
+// queryOpts 是查询子命令共享的参数（各命令持有独立实例，flag 注入）。
 type queryOpts struct {
 	dataDir string
 	jsonOut bool
 	days    int
 	limit   int
 	prices  string // 仅 usage：--prices 价格表文件；空 = 不计价
+	session string // 仅 cache：--session 会话键；提供则出逐轮时间线
 }
 
 // dayWindow 计算「本地自然日」窗口：--days N 含今日，[今日零点-(N-1) 日, 明日零点)，
@@ -112,6 +118,21 @@ func newRequestCmd() *cobra.Command {
 		},
 	}
 	bindQueryFlags(cmd, &opts, false, false, 0, 0)
+	return cmd
+}
+
+func newCacheCmd() *cobra.Command {
+	var opts queryOpts
+	cmd := &cobra.Command{
+		Use:   "cache",
+		Short: "缓存健康：窗口命中率与按会话拆分；--session 出逐轮时间线（变化层判定）",
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runCache(c.OutOrStdout(), opts, time.Now())
+		},
+	}
+	bindQueryFlags(cmd, &opts, true, false, 1, 0)
+	cmd.Flags().StringVar(&opts.session, "session", "",
+		"会话键（session_id 原样匹配；提供则出逐轮时间线而非聚合）")
 	return cmd
 }
 
@@ -252,6 +273,239 @@ func modelLabel(model string) string {
 // tokenBreakdown 是「输入 N / 输出 N / 缓存读 N / 缓存写5m N / 缓存写1h N」。
 func tokenBreakdown(in, out, cr, cw5, cw1 int64) string {
 	return fmt.Sprintf("输入 %d / 输出 %d / 缓存读 %d / 缓存写5m %d / 缓存写1h %d", in, out, cr, cw5, cw1)
+}
+
+// runCache 是 cache 子命令：无 --session 出窗口聚合（命中率 + 按会话拆分），带
+// --session 出逐轮时间线（相邻轮分层 diff）。判定与命中率是纯计算（cachehealth），
+// 库里只存哈希不存内容（ADR-0009）。
+func runCache(w io.Writer, opts queryOpts, now time.Time) error {
+	if opts.days <= 0 {
+		return fmt.Errorf("cache: --days 必须为正数，实际 %d", opts.days)
+	}
+	db, closeDB, err := openQueryDB(opts.dataDir)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	since, until := dayWindow(now, opts.days)
+	if opts.session != "" {
+		return runCacheSession(w, db, opts, opts.session, since, until)
+	}
+	return runCacheSummary(w, db, opts, since, until)
+}
+
+// runCacheSummary 是 cache 的聚合形态。
+func runCacheSummary(w io.Writer, db *sql.DB, opts queryOpts, since, until time.Time) error {
+	cs, err := store.QueryCacheSummary(db, since, until)
+	if err != nil {
+		return fmt.Errorf("cache: %w", err)
+	}
+	rate, rateOK := cachehealth.HitRate(cacheSums(cs.InputTokens, cs.CacheReadTokens, cs.CacheWrite5mTokens, cs.CacheWrite1hTokens))
+	out := cacheSummary{
+		Since: since, Until: until,
+		Requests: cs.Requests, UsageRequests: cs.UsageRequests,
+		HitRate:     rateJSON(rate, rateOK),
+		InputTokens: cs.InputTokens, CacheReadTokens: cs.CacheReadTokens,
+		CacheWrite5mTokens: cs.CacheWrite5mTokens, CacheWrite1hTokens: cs.CacheWrite1hTokens,
+		BySession: make([]cacheSessionRow, len(cs.BySession)),
+	}
+	for i, b := range cs.BySession {
+		r, ok := cachehealth.HitRate(cacheSums(b.InputTokens, b.CacheReadTokens, b.CacheWrite5mTokens, b.CacheWrite1hTokens))
+		out.BySession[i] = cacheSessionRow{CacheBySession: b, HitRate: rateJSON(r, ok)}
+	}
+	if opts.jsonOut {
+		return writeJSON(w, out)
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintf(tw, "窗口\t%s ~ %s（本地时区 %s）\n",
+		since.Format("2006-01-02 15:04"), until.Format("2006-01-02 15:04"), since.Format("-07:00"))
+	_, _ = fmt.Fprintf(tw, "请求数\t%d（计命中率 %d）\n", cs.Requests, cs.UsageRequests)
+	_, _ = fmt.Fprintf(tw, "命中率\t%s\n", rateText(rate, rateOK))
+	_, _ = fmt.Fprintf(tw, "输入侧 tokens\t未缓存 %d / 缓存读 %d / 缓存写5m %d / 缓存写1h %d\n",
+		cs.InputTokens, cs.CacheReadTokens, cs.CacheWrite5mTokens, cs.CacheWrite1hTokens)
+	if len(cs.BySession) == 0 {
+		_, _ = fmt.Fprintln(tw, "窗口内没有带会话键的请求")
+		return tw.Flush()
+	}
+	// 按会话表：命中率低的在前（找 offender），拿不到命中率的排最后，同率按会话名。
+	rows := append([]store.CacheBySession(nil), cs.BySession...)
+	sort.SliceStable(rows, func(i, j int) bool {
+		ri, oki := cachehealth.HitRate(cacheSums(rows[i].InputTokens, rows[i].CacheReadTokens, rows[i].CacheWrite5mTokens, rows[i].CacheWrite1hTokens))
+		rj, okj := cachehealth.HitRate(cacheSums(rows[j].InputTokens, rows[j].CacheReadTokens, rows[j].CacheWrite5mTokens, rows[j].CacheWrite1hTokens))
+		if oki != okj {
+			return oki
+		}
+		if oki && ri != rj {
+			return ri < rj
+		}
+		return rows[i].SessionID < rows[j].SessionID
+	})
+	const topSessions = 10
+	if len(rows) > topSessions {
+		rows = rows[:topSessions]
+	}
+	_, _ = fmt.Fprintf(tw, "\n按会话（命中率升序，最多 %d 行）\n", topSessions)
+	_, _ = fmt.Fprintln(tw, "会话\t轮数\t命中率\t输入\t缓存读\t写5m\t写1h")
+	for _, b := range rows {
+		r, ok := cachehealth.HitRate(cacheSums(b.InputTokens, b.CacheReadTokens, b.CacheWrite5mTokens, b.CacheWrite1hTokens))
+		_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%d\t%d\t%d\n",
+			b.SessionID, b.Requests, rateText(r, ok), b.InputTokens, b.CacheReadTokens, b.CacheWrite5mTokens, b.CacheWrite1hTokens)
+	}
+	return tw.Flush()
+}
+
+// runCacheSession 是 cache --session 的逐轮形态：窗口内该会话的每一轮 + 相邻轮的
+// 变化层判定 + 会话级命中率。窗口内没有该会话的请求 → 明确报错、非零退出
+// （request <id> 未找到同款口径）。
+func runCacheSession(w io.Writer, db *sql.DB, opts queryOpts, session string, since, until time.Time) error {
+	turns, err := store.QuerySessionTurns(db, session, since, until)
+	if err != nil {
+		return fmt.Errorf("cache: %w", err)
+	}
+	if len(turns) == 0 {
+		return fmt.Errorf("cache: 库中不存在会话 %s 在窗口内的请求（--days 调整窗口；可用 seakeep requests 查看记录）", session)
+	}
+	diffs := make([]cachehealth.TurnDiff, len(turns))
+	var prev cachehealth.Turn
+	var usageRows int
+	var sumsInput, sumsRead, sumsW5, sumsW1 int64
+	for i := range turns {
+		cur := turnFacts(turns[i])
+		if i > 0 {
+			diffs[i] = cachehealth.DiffTurns(prev, cur)
+		}
+		t := &turns[i]
+		if t.InputTokens+t.OutputTokens+t.CacheReadTokens+t.CacheWrite5mTokens+t.CacheWrite1hTokens > 0 {
+			usageRows++
+			sumsInput += t.InputTokens
+			sumsRead += t.CacheReadTokens
+			sumsW5 += t.CacheWrite5mTokens
+			sumsW1 += t.CacheWrite1hTokens
+		}
+		prev = cur
+	}
+	rate, rateOK := cachehealth.HitRate(cachehealth.Sums{Input: sumsInput, CacheRead: sumsRead, CacheWrite5m: sumsW5, CacheWrite1h: sumsW1})
+	if opts.jsonOut {
+		out := cacheTimeline{
+			Since: since, Until: until, Session: session,
+			Turns:   make([]cacheTurnRow, len(turns)),
+			HitRate: rateJSON(rate, rateOK),
+		}
+		for i := range turns {
+			out.Turns[i] = cacheTurnRow{SessionTurn: turns[i], Diff: diffs[i]}
+		}
+		return writeJSON(w, out)
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintf(tw, "会话\t%s\n", session)
+	_, _ = fmt.Fprintf(tw, "窗口\t%s ~ %s（本地时区 %s）\n",
+		since.Format("2006-01-02 15:04"), until.Format("2006-01-02 15:04"), since.Format("-07:00"))
+	_, _ = fmt.Fprintf(tw, "轮数\t%d（计命中率 %d）\n", len(turns), usageRows)
+	_, _ = fmt.Fprintf(tw, "命中率\t%s\n", rateText(rate, rateOK))
+	_, _ = fmt.Fprintln(tw, "ID\t时间\t状态\t输入\t缓存读\t写5m\t写1h\t变化层")
+	for i := range turns {
+		t := &turns[i]
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s\n",
+			t.ID, t.Time.Format("01-02 15:04:05"), t.Status,
+			t.InputTokens, t.CacheReadTokens, t.CacheWrite5mTokens, t.CacheWrite1hTokens,
+			diffLabel(i, diffs[i]))
+	}
+	return tw.Flush()
+}
+
+// turnFacts 把库行映射成 cachehealth 的输入形态。
+func turnFacts(t store.SessionTurn) cachehealth.Turn {
+	return cachehealth.Turn{
+		SystemHashes: t.SystemHashes, SystemTotal: t.SystemTotal,
+		ToolsHashes: t.ToolsHashes, ToolsTotal: t.ToolsTotal,
+		MessageHashes: t.MessageHashes, MessageTotal: t.MessageTotal,
+	}
+}
+
+func cacheSums(input, cacheRead, write5m, write1h int64) cachehealth.Sums {
+	return cachehealth.Sums{Input: input, CacheRead: cacheRead, CacheWrite5m: write5m, CacheWrite1h: write1h}
+}
+
+// rateJSON 是命中率的 JSON 形态：不可计为 null（不出误导性的 0）。
+func rateJSON(rate float64, ok bool) *float64 {
+	if !ok {
+		return nil
+	}
+	return &rate
+}
+
+// rateText 是命中率的表格形态：不可计为「—」。
+func rateText(rate float64, ok bool) string {
+	if !ok {
+		return "—"
+	}
+	return strconv.FormatFloat(rate*100, 'f', 1, 64) + "%"
+}
+
+// diffLabel 是逐轮表格的变化层文案（JSON 里输出原始 verdict 值，机器可读）。
+func diffLabel(i int, d cachehealth.TurnDiff) string {
+	if i == 0 {
+		return "首轮"
+	}
+	var parts []string
+	if d.System == cachehealth.VerdictChanged || d.System == cachehealth.VerdictIncomparable {
+		parts = append(parts, "system")
+	}
+	if d.Tools == cachehealth.VerdictChanged || d.Tools == cachehealth.VerdictIncomparable {
+		parts = append(parts, "tools")
+	}
+	switch d.Messages {
+	case cachehealth.VerdictAppendOnly:
+		parts = append(parts, "仅追加")
+	case cachehealth.VerdictPrefixChanged:
+		parts = append(parts, "前缀变化")
+	case cachehealth.VerdictIncomparable:
+		parts = append(parts, "尾部未比对")
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "+")
+	}
+	if d.System == cachehealth.VerdictUnknown && d.Tools == cachehealth.VerdictUnknown &&
+		d.Messages == cachehealth.VerdictUnknown {
+		return "无信息"
+	}
+	return "无变化"
+}
+
+// cacheSummary 是 cache --json（聚合形态）的形状：命中率为 null 表示窗口内
+// 没有带 usage 的请求（「无法计」不伪装成 0%）。
+type cacheSummary struct {
+	Since              time.Time         `json:"since"` // 键名显式小写（机器可读约定）
+	Until              time.Time         `json:"until"`
+	Requests           int64             `json:"requests"`
+	UsageRequests      int64             `json:"usage_requests"`
+	HitRate            *float64          `json:"hit_rate"`
+	InputTokens        int64             `json:"input_tokens"`
+	CacheReadTokens    int64             `json:"cache_read_tokens"`
+	CacheWrite5mTokens int64             `json:"cache_write_5m_tokens"`
+	CacheWrite1hTokens int64             `json:"cache_write_1h_tokens"`
+	BySession          []cacheSessionRow `json:"by_session"`
+}
+
+// cacheSessionRow 是聚合输出里一个会话的行（store.CacheBySession 追加命中率）。
+type cacheSessionRow struct {
+	store.CacheBySession
+	HitRate *float64 `json:"hit_rate"`
+}
+
+// cacheTimeline 是 cache --session --json 的形状。
+type cacheTimeline struct {
+	Since   time.Time      `json:"since"`
+	Until   time.Time      `json:"until"`
+	Session string         `json:"session"`
+	Turns   []cacheTurnRow `json:"turns"`
+	HitRate *float64       `json:"hit_rate"`
+}
+
+// cacheTurnRow 是逐轮输出的一轮（store.SessionTurn 追加相邻轮判定）。
+type cacheTurnRow struct {
+	store.SessionTurn
+	Diff cachehealth.TurnDiff `json:"diff"`
 }
 
 func runRequests(w io.Writer, opts queryOpts) error {
