@@ -20,13 +20,14 @@ type hintTimelineJSON struct {
 }
 
 type hintTurnJSON struct {
-	ID     int64     `json:"id"`
-	Status int64     `json:"status"`
-	Diff   diffJSON  `json:"diff"`
-	Hint   *hintBody `json:"hint"`
+	ID     int64       `json:"id"`
+	Status int64       `json:"status"`
+	Diff   diffJSON    `json:"diff"`
+	Hint   *hintMirror `json:"hint"`
 }
 
-type hintBody struct {
+// hintMirror 是 hint 键的镜像（与实现的 hintBody 区名——测试自己解析）。
+type hintMirror struct {
 	Expired bool   `json:"expired"`
 	TTL     string `json:"ttl"`
 }

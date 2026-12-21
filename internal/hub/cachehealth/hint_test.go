@@ -25,7 +25,7 @@ func TestHintFor_Table(t *testing.T) {
 		{"纯追加+上轮5m写+间隔超TTL→疑似过期",
 			HintInput{Messages: VerdictAppendOnly, Gap: 10 * m5, PrevWrite5m: 500}, true, m5},
 		{"纯追加+间隔未超TTL→不提示",
-			HintInput{Messages: VerdictAppendOnly, Gap: 4 * m5, PrevWrite5m: 500}, false, 0},
+			HintInput{Messages: VerdictAppendOnly, Gap: 4 * time.Minute, PrevWrite5m: 500}, false, 0},
 		{"间隔恰等于TTL→不提示（须严格大于）",
 			HintInput{Messages: VerdictAppendOnly, Gap: m5, PrevWrite5m: 500}, false, 0},
 		{"上轮1h写+间隔超1h→按1h判定",
