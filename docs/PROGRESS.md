@@ -7,8 +7,9 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-21（**T2.5a 缓存健康·分层哈希与 `seakeep cache` 🔧 in review——[PR #25](https://github.com/wzxsdf/seakeep/pull/25)**；
-> 下一步：审查处置 → **人合并** → b 段开工。M2 4/5——T2.5 整体 done 才算）
+> 最后更新：2026-12-21（**T2.5a 缓存健康 ✅ done 落账——[PR #25](https://github.com/wzxsdf/seakeep/pull/25) 合并 →
+> `c9b3ba5`，审查 Approve（§8.3 获批）**；下一步：**你跑真实会话（验收 1，费用你确认）+ 确认 b 段计划** →
+> 实现会话开工 b 段。M2 仍 4/5——T2.5 整体 done 才 5/5）
 
 ## 一句话状态
 
@@ -26,19 +27,22 @@ merge；审查 Approve、两条 nit 已处置）**：§8.2 关联键与真实 us
 ADR-0009 明文「结构哈希不是内容」）随 v3 迁移入库；`seakeep cache` 出窗口命中率与按会话拆分、
 `--session` 逐轮时间线判定变化层（system/tools/仅追加/前缀变化，封顶尾部如实标注）。
 实现 +695/−13、全套 11 包 `-race` 绿、fuzz 139.3 万次 0 失败、冒烟六判定吻合 + 64.4% 手算吻合；
-b 段（TTL 归因提示 + E5 + 官方参数复核）待 a 合并后开工。M1 ✅ done，tag `v0.1` 已打。
+**T2.5a ✅ done（2026-12-21，[PR #25](https://github.com/wzxsdf/seakeep/pull/25) → `c9b3ba5`，merge；审查
+Approve——评论承载，§8.3 两处 BatchSize 改动获人批准；minor-1 数字失准入 gotchas、nit-1/2 记挂账）**。
+**b 段计划呈报中（TTL 归因提示 + E5 报告 + 官方参数复核）——验收 1 的真实会话由人跑（费用由人确认）**。
+M1 ✅ done，tag `v0.1` 已打。
 
 ## 现在该做什么（照着做即可）
 
-1. **审查 [PR #25](https://github.com/wzxsdf/seakeep/pull/25)**（审查者与对抗者指令见下）→ 实现会话按手册
-   处置意见 → **人合并**。注意 PR 置顶的 §8.3 披露（store_test 两处 BatchSize 1000→800，语义不变）。
-2. 合并后由实现会话落账：删分支 `t/T2.5a-cache`；**T2.5a ✅ done（M2 仍 4/5——T2.5 整体 done 才 5/5）**；
-   然后开工 b 段（TTL 归因提示 + E5 报告 + 官方参数复核）——**验收 1 的真实会话由人跑（费用由人确认）**，
-   实现会话先给步骤脚本。
+1. **跑验收 1 的真实会话**（费用你确认；约 10–30 分钟）：`go build -o seakeep.exe ./cmd/seakeep` →
+   `./seakeep.exe serve --data-dir <某个新目录> --log-level info` → 另一终端把 Claude Code 指过来
+   （README「30 秒试用」同款），真实跑 **≥10 轮、含工具调用**的会话（如让它连续读改几个文件）；
+   跑完把 `<数据目录>` 告诉实现会话——E5 对照表用。不跑也不阻塞 b 段的代码与文档面。
+2. **确认 b 段 ≤15 行计划**（见下）→ 实现会话开工（先红后绿）；E5 报告的真实会话数据部分等你跑完回填。
 3. 两个「发现但不处理」的 issue（[#23](https://github.com/wzxsdf/seakeep/issues/23) 错误双打印 /
    [#24](https://github.com/wzxsdf/seakeep/issues/24) 价格表重复键后者胜）留给人定——建议各单独一个小 PR。
 
-### 启动指令（当前任务：T2.5a 缓存健康——[PR #25](https://github.com/wzxsdf/seakeep/pull/25) 待审查 / 人合并）
+### 启动指令（当前任务：T2.5b 缓存健康——归因提示 + E5 + 官方参数复核；计划呈报中）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -46,16 +50,17 @@ b 段（TTL 归因提示 + E5 + 官方参数复核）待 a 合并后开工。M1 
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T2.5.md 的「T2.5a 证据」节与拍板记录；docs/adr/0009（结构哈希结账处）
+5. docs/tasks/T2.5.md 的「T2.5a 证据」节、拍板记录与进度笔记；docs/facts.md 的待复核清单第 4 条
 
-T2.5a 缓存健康（分层哈希入库 + seakeep cache）已实现并开出 PR #25（分支 t/T2.5a-cache，base: main），
-make check 六门全绿，待人审查与合并。本次按情形做：
-（a）PR 上有审查意见 → 按手册 §4 逐条处置；改了代码就重跑 make check 并把完整输出换进 PR 正文
-      （对着终树跑）；不改既有测试（必须改时停下来说明并获批准，手册 §8.3）；任务包之外的问题只记录。
-（b）人已合并 → 落账：切回 main 拉取，删除本地与远端分支 t/T2.5a-cache；任务包与看板把 T2.5a 标 done
-      （M2 仍 4/5）；然后开工 b 段（TTL 归因提示 + E5 报告 + 官方参数复核）：先给验收 1 真实会话的
-      步骤脚本（**由人跑**，费用由人确认），实现会话只做 mock 侧与文档面。
-（c）审查与合并都还没有 → 不要重复实现、不要动代码，只报告现状。
+当前状态：T2.5a 已合并（`c9b3ba5`），b 段（TTL 归因提示 + E5 报告 + 官方参数复核）计划已呈报待人
+确认；验收 1 的真实会话可能已由人跑完（data-dir 由人提供——E5 对照表用）。本次按情形做：
+（a）b 段计划未获人确认 → 不要写代码；只报告现状或按人的修订更新计划。
+（b）人已确认 b 段计划 → 按 T2.5a 同款纪律开工：分支 t/T2.5b-cache-ttl；先红后绿（红提交独立）；
+      实现 diff ≤ 800 行；不改既有测试（nit-1 的一行测试注释随本段 §8.3 披露）；终树 make check
+      后开 PR；**数字落笔前当场重跑取数命令（gotchas 2026-12-21 两条硬动作）**。
+（c）人已跑完真实会话 → 先取数：`seakeep cache --data-dir <目录> --session <会话>` 与 `--json`，
+      逐轮判定与 usage 对照表进 E5 报告（样本量、局限如实写）。
+（d）人指定先做 #23 / #24 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
@@ -81,7 +86,7 @@ make check 六门全绿，待人审查与合并。本次按情形做：
 | - | - | - |
 | M0 立项与环境 | — | ✅ done（2026-12-09，CI 线上全绿） |
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
-| M2 看得见 | v0.2 | **进行中（4/5 done：T2.1、T2.2、T2.3、T2.4；T2.5 进行中——a 🔧 in review（PR #25）、b 待起草）** |
+| M2 看得见 | v0.2 | **进行中（4/5 done：T2.1、T2.2、T2.3、T2.4；T2.5 进行中——a ✅、b 计划呈报中）** |
 | M3 扛得住 + 验得了 | v0.3 | 未开始（主线，不可裁） |
 | M4 串得起来 | v0.4 | 未开始 |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
@@ -105,7 +110,7 @@ make check 六门全绿，待人审查与合并。本次按情形做：
 | T2.3 查询与 CLI | ✅ done | PR #19 已合并（2026-12-17 → `a3955a2`，merge）：store 读侧 `queries.go`——OpenReadOnly（os.Stat 防只读静默建空库）+ 四查询具名 SQL 常量（EXPLAIN 断言引用同源常量防漂移）+ 失败口径集中一处（status>=400 或 =0）+ 分位数内存排序（诚实局限）；cli 四子命令（本地自然日窗口含今日、表格/`--json` 双形态、tabwriter stdlib 零新依赖、request 未找到 exit=1）；failures 经 `INDEXED BY` 钉走 `idx_requests_status`（优化器自由选择倾向 ts 索引，探针实证；TEMP B 树排序代价可接受）；实现 **+493 −2**、红提交独立（`fc88108` +590）；真实冒烟固定节：serve 不停六次查询 exit=0（WAL 并发读）、时区偏移诚实标注；审查：一轮 Request changes → 处置 `928b902`（**critical-1 cli 测试包级挂钟**——每日 00:00–03:00 days:1 窗口必红，审查者三次独立复现；同 PR 的 store 侧固定时钟做对了、cli 侧没照抄，挂钟坑第 3 次复发入 gotchas；变异 M1/M2 双双被抓——防漂移机制经对抗实证；nit-1/nit-2 记挂账） |
 | T2.4a 关联键与真实 usage 入库 | ✅ done | PR #21 已合并（2026-12-21 → `7ebe543`，merge）：红 `7c39e4a`（四包编译红）→ 绿 `daabf99`（实现 ≈ +710/−75）；协议层 `ResponseFacts`（只解析三类事件不累积正文）+ 非流式 `ParseResponse`；core `RequestInfo` 增上游 request-id / usage / tool_use；迁移 **v2**（requests 加 7 列 + `tool_uses` 表，回链首个携带者胜出）；插入改单事务逐行预编译——10 万条 **1352 → 37.6k–48.7k 行/秒**、批 p99 413 → 35–80ms；会话键三级回退 + `session_source`；`request <id>` 显示新字段；fuzz 172 万次 0 失败；真实冒烟两场景全对（含 v1 旧库升级）；`make check` 六门全绿；**§8.3 披露四个既有迁移测试的改动（均经人批准，PR 置顶）**——后两个是实现期才发现受波及（任务包初判有误）；审查：**Approve**（评论承载）——七条验收独立复现、四条变异全被抓（M1 usage 合并 / M2 回链 first-wins / M3 消费侧索引 / M4 回退链中段），审查者复测写入 60k–69k 行/秒、fuzz 185 万次 0 失败；nit-1（PR 正文 `make check` 快照过期）终树重跑已换、nit-2（`QueryToolUsesByRequest` 双查询不共享快照）并入挂账；2026-12-21 落账（本地与远端分支已删），nit-1 的教训入 gotchas |
 | T2.4b 计价 | ✅ done | [PR #22](https://github.com/wzxsdf/seakeep/pull/22) 已合并（2026-12-21 → `0910914`，merge）：红 `89983b8`（pricing / store / cli 三包编译红）→ 绿 `d6e1d9f`（实现 **+447/−36**）；`internal/pricing`——用户可编辑价格 JSON（五类 token、`per_million_tokens` 唯一单位、未知键 / 缺项 / 负数 / 空模型名一律拒绝并指出哪个模型哪个字段）、`Estimate` 纯函数（不在表里 → `ok=false`，绝不猜）、不内置厂商价格、只依赖标准库（go.mod 零改动）；store：`Usage` 增五项真实 token 合计 + `by_model`（`GROUP BY model` 走 ts 索引，EXPLAIN 钉死），`QueryUsage` 三条查询与 `QueryToolUsesByRequest` 两条查询各包进一个只读事务（签名不变、既有测试零改动）；cli：`usage --prices`（表格追加「真实 tokens / 按模型 / 估算金额」，`--json` 只追加五个 `*_tokens`、`by_model`、`cost`——无价格表为 `null`）；新增 21 + 46 个用例，pricing 覆盖率 **98.5%**、fuzz 226.9 万次 0 失败；快照测试去掉事务 10/10 红、带事务 10/10 绿；真实冒烟三形态 + 改价重算 + 三个坏文件全对；`make check` 六门全绿；既有测试零改动；审查 **Approve**（评论承载，独立会话）——八项验收/口径独立复现、变异 M1/M2/M3b、c 全被抓（快照判别力 3/3 红独立实证）、M3 去 `ORDER BY` 无牙如实记录、声明数字终树零偏差；nit-1（金额 float64 出 JSON）记挂账归 T5.x |
-| T2.5 缓存健康 | 🔧 **in review（a）** | 任务包 2026-12-21 人批准（五项口径按建议），比照 T2.4 拆 a/b。**a 段 = [PR #25](https://github.com/wzxsdf/seakeep/pull/25)**（2026-12-21 开出）：红 `84501c8`（五包编译红）→ 绿 `00c0ae9`（实现 **+695/−13**）；protocol `ParseLayerFacts`——请求体 system/tools/messages 逐元素**结构哈希**（原始 JSON 切片 SHA-256 截短 16 hex、封顶 256 保留前缀 + Total 计数；ADR-0009 明文「结构哈希不是内容」）、`FuzzLayerFacts` 139.3 万次 0 失败；Event 增六字段（serve 装配层旁路填，core 零改动）；v3 迁移三列 JSON 数组 + 三个 `*_total`（既有迁移测试零波及）；store `QuerySessionTurns`（`INDEXED BY idx_requests_session` 钉死）与 `QueryCacheSummary`（readTx 单快照）；cachehealth 判定（五形态 + 封顶 incomparable/TailUnverified 诚实边界）与命中率（口径 1 单测钉死）；cli `cache`（聚合 + `--session` 逐轮，表格/--json 双形态）；protocol 覆盖率 **94.0%**、全套 11 包 `-race` 绿；真实冒烟六判定吻合 + 64.4% 手算吻合；§8.3：store_test 两处 BatchSize 1000→800（PR 置顶披露，语义不变）；零新依赖。**b 段待 a 合并后开工**（TTL 归因提示 + E5 报告 + 官方参数复核；验收 1 真实会话由人跑） |
+| T2.5 缓存健康 | 🔧 **b 段计划呈报中** | 任务包 2026-12-21 人批准（五项口径按建议），比照 T2.4 拆 a/b。**a 段 ✅ done**（[PR #25](https://github.com/wzxsdf/seakeep/pull/25) → `c9b3ba5`，merge）：红 `84501c8`（五包编译红）→ 绿 `00c0ae9`（实现 **+695/−13**）；protocol `ParseLayerFacts`——请求体 system/tools/messages 逐元素**结构哈希**（原始 JSON 切片 SHA-256 截短 16 hex、封顶 256 保留前缀 + Total 计数；ADR-0009 明文「结构哈希不是内容」）、`FuzzLayerFacts` 139.3 万次 0 失败；Event 增六字段（serve 装配层旁路填，core 零改动）；v3 迁移三列 JSON 数组 + 三个 `*_total`（既有迁移测试零波及）；store `QuerySessionTurns`（`INDEXED BY idx_requests_session` 钉死）与 `QueryCacheSummary`（readTx 单快照）；cachehealth 判定（五形态 + 封顶 incomparable/TailUnverified 诚实边界）与命中率（口径 1 单测钉死）；cli `cache`（聚合 + `--session` 逐轮，表格/--json 双形态）；protocol 覆盖率 **94.0%**、全套 11 包 `-race` 绿；真实冒烟六判定吻合 + 64.4% 手算吻合；§8.3：store_test 两处 BatchSize 1000→800（PR 置顶披露，**审查逐行核对后批准**）；零新依赖。审查 **Approve**（评论承载）：§8.3 语义等价性成立、验收独立复现、变异 M1/M2/M4 被抓；minor-1（PR 正文三处数字凭记忆失准——跨任务抄串家族第 4 次复发）入 gotchas、nit-1/nit-2 记挂账。**b 段计划已呈报待人确认**（TTL 归因提示 + E5 报告 + 官方参数复核；验收 1 真实会话由人跑） |
 
 ## 挂账与待决
 
@@ -126,6 +131,9 @@ make check 六门全绿，待人审查与合并。本次按情形做：
 - count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
 - **T2.3 审查 nit-1（挂账，归 T2.4b）**：QueryUsage 的聚合与时延是两条独立 SQL（各自 WAL 快照），窗口边界毫秒级并发写入时结果可能相差个别行——严格一致用单个只读事务包住；个人流量无实际影响；T2.4b 给 usage 聚合加真实 token/金额时一并处理；**T2.4a 审查 nit-2 同族并入（2026-12-20）**：`store.QueryToolUsesByRequest` 的产出侧 / 消费侧两条查询同样各取一次快照——同一个修法，T2.4b 一并包住 → ✅ **已随 T2.4b 合并关闭（PR #22 → `0910914`，2026-12-21；`readTx` 单快照，审查者变异 M1 拆事务 3/3 红独立实证判别力）**
 - **T2.4b 审查 nit-1（挂账，归 T5.x）**：金额以 float64 出 JSON——1e-6 舍入已把表示误差压到位（本轮冒烟未见尾数），但极端单价组合下可能出现二进制表示尾巴；T5.x 的 MCP `usage_summary` 复用 `internal/pricing` 时对**输出层**做字符串化/定点化（库与计算层不动，审查者原话「记录在案即可，不阻塞」）
+- **T2.5a 审查 nit-1（挂账，随 T2.5b）**：`TestExplain_SessionTurnsPlan` 的防漂移牙齿与 T2.3 叙述不同——M3 探针实测去掉 `INDEXED BY` 断言不红（优化器在此数据分布下自然选同一索引），真正的牙齿是「索引被删 → INDEXED BY 响亮报错」；两种机制都有效，测试注释一行写实即可（改测试文件，届时 §8.3 披露）
+- **T2.5a 审查 nit-2（挂账，后续迁移设计留意）**：maxBatchRows 随迁移持续收缩——v3 后 862 对默认 BatchSize 500 余量 1.7×；每加 6 列约 −137（862 → 725 → 588），与默认 500 渐近。当前无问题；届时上限护栏与默认值的间距值得一句注释
+- **`261b100` 推 main 后 CI 未等到结果（2026-12-21 落账时发现）**：T2.5 任务包代笔提交在 main 的 CI macos 作业 **cancelled**（15m4s，runner 挂起后被取消，非测试红）——推送后未等 CI 就收会话，3 小时后落账才发现；同树的合并提交 `c9b3ba5` 四门全绿复证为环境抖动。动作纪律：**推 main 后必须等到 CI 出结果再收会话**
 - **失败时错误打印两遍（T2.4b 冒烟发现；不在任何任务包内，未处理）**：根命令没设 cobra 的 `SilenceErrors`，cobra 打一行 `Error: …`，`Execute` 又打一行 `seakeep: …`——内容相同（T2.4a 冒烟的原始输出里就有，任务包那节节选漏了第二行）→ [issue #23](https://github.com/wzxsdf/seakeep/issues/23)，建议单独一个小 PR
 - **价格表 JSON 重复键静默「后者胜」（T2.4b 实现期发现；任务包「严格校验」清单没覆盖，未处理）**：`{"input":1,"input":2}` 被 `encoding/json` 取 2——现有校验防的是拼错与缺项，不是复制粘贴出重复键 → [issue #24](https://github.com/wzxsdf/seakeep/issues/24)
 - T2.3 审查 nit-2：usage/failures 的 --days 无上界（--days 100000 语义只是「since 很早」，保留期已清理，无害）——已记录，无需处理
