@@ -115,7 +115,10 @@ func TestStore_BatchFlushBySize(t *testing.T) {
 func TestStore_BatchFlushByTime(t *testing.T) {
 	dir := t.TempDir()
 	st := testStore(t, dir, func(c *Config) {
-		c.BatchSize = 1000 // 尺寸不触发
+		// 尺寸不触发。T2.5a（手册 §8.3，PR 置顶披露）：v3 迁移把每行参数加到 38 个，
+		// maxBatchRows = 32766/38 = 862，原值 1000 在装配期被拒——降到 800，语义不变
+		//（单事件仍远够不到尺寸触发）。
+		c.BatchSize = 800
 		c.FlushInterval = 20 * time.Millisecond
 	})
 	db := openDB(t, dir)
@@ -169,7 +172,7 @@ func TestStore_QueueFullDropsExactly(t *testing.T) {
 func TestStore_CloseDrainsAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	st := testStore(t, dir, func(c *Config) {
-		c.BatchSize = 1000
+		c.BatchSize = 800           // T2.5a §8.3（PR 置顶披露）：同上，v3 后 862 上限之下；20 行仍远不够尺寸触发
 		c.FlushInterval = time.Hour // 只靠 Close 排空
 	})
 	const n = 20

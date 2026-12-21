@@ -259,6 +259,9 @@ var serveHeaderWhitelist = map[string]func(string, *record.RequestRecord){
 func (a *recordAdapter) done(info core.RequestInfo) {
 	reqID := a.seq.Add(1)
 	sessionID, sessionSource := resolveSession(info)
+	// 分层身份哈希（T2.5a）：从请求体快照旁路计算，失败/畸形→零值，遥测不碰请求
+	//（封顶在协议层 MaxLayerFacts，装配层只搬运）。
+	facts, _ := anthropic.ParseLayerFacts(info.RequestBody)
 	a.bus.Publish(telemetry.Event{
 		Kind:            telemetry.KindRequestDone,
 		Time:            time.Now(),
@@ -298,6 +301,12 @@ func (a *recordAdapter) done(info core.RequestInfo) {
 		CacheWrite1hTokens: info.Usage.CacheWrite1h,
 		ToolUses:           capToolUses(info.ToolUses),
 		ToolResultIDs:      capToolResultIDs(info.Meta.Messages.ToolResultIDs),
+		SystemHashes:       facts.System.Hashes,
+		SystemTotal:        facts.System.Total,
+		ToolsHashes:        facts.Tools.Hashes,
+		ToolsTotal:         facts.Tools.Total,
+		MessageHashes:      facts.Messages.Hashes,
+		MessageTotal:       facts.Messages.Total,
 	})
 	if a.rec == nil {
 		return

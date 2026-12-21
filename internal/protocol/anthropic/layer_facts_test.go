@@ -149,7 +149,7 @@ func TestLayerFacts_CapKeepsPrefix(t *testing.T) {
 	}
 	// 前 256 项必须就是前 256 个元素（保留前缀，不保留尾部）
 	prefix := len(`{"model":"m","messages":[`)
-	elems := rawElems(t, sb.String()[prefix:len(sb.String())-1])
+	elems := rawElems(t, sb.String()[prefix-1:len(sb.String())-1]) // prefix-1 = `[` 的位置
 	for i := 0; i < MaxLayerFacts; i++ {
 		if want := shortHash(t, elems[i]); f.Messages.Hashes[i] != want {
 			t.Fatalf("封顶后第 %d 项不是前缀元素: got %s want %s", i, f.Messages.Hashes[i], want)

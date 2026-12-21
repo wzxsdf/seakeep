@@ -67,6 +67,17 @@ type Event struct {
 	CacheWrite1hTokens int64
 	ToolUses           []ToolUse
 	ToolResultIDs      []string
+
+	// 分层身份哈希（T2.5a，ADR-0009 的结构哈希——不是内容）：请求体 system/tools/
+	// messages 逐元素的原始 JSON 切片 SHA-256 截短 16 hex。协议层各封顶 256 项
+	//（保留前缀），Total 是实际项数（含未哈希的封顶尾巴）。空序列语义 =「无信息」
+	//（老库行、解析失败、字段缺失），消费方绝不解读为「无变化」。
+	SystemHashes  []string
+	SystemTotal   int
+	ToolsHashes   []string
+	ToolsTotal    int
+	MessageHashes []string
+	MessageTotal  int
 }
 
 // ToolUse 是一条 tool_use 的身份（telemetry 自有类型——Event 保持自足扁平，

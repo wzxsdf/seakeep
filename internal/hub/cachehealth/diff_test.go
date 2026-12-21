@@ -30,7 +30,7 @@ func seq(prefix string, n int) []string {
 func TestDiffTurns_Table(t *testing.T) {
 	full := func(prefix string, n int) ([]string, int) { return seq(prefix, n), n }
 	s1, s1t := full("s", 1)
-	s2, s2t := full("s", 1) // 与 s1 内容不同的另一个 system 哈希
+	s2, s2t := []string{"other-system-hash"}, 1 // 与 s1 不同的另一个 system 哈希
 	t1, t1t := full("t", 2)
 	t2, t2t := full("u", 2) // 与 t1 不同的 tools 序列
 	mAB, mABt := full("m", 2)
@@ -113,14 +113,14 @@ func TestHitRate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rate, ok := HitRate(tc.in)
-		if !ok {
-			t.Fatalf("%s: ok=false", tc.name)
+		if ok != tc.ok {
+			t.Fatalf("%s: ok = %v, want %v", tc.name, ok, tc.ok)
+		}
+		if !tc.ok {
+			continue
 		}
 		if diff := rate - tc.rate; diff < -1e-9 || diff > 1e-9 {
 			t.Fatalf("%s: rate = %v, want %v", tc.name, rate, tc.rate)
 		}
-	}
-	if _, ok := HitRate(Sums{}); ok {
-		t.Fatalf("分母为零必须 ok=false（输出 — / null，不出 0%）")
 	}
 }

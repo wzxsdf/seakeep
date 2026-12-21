@@ -34,6 +34,7 @@ func NewRoot() *cobra.Command {
 		newRequestsCmd(),
 		newFailuresCmd(),
 		newRequestCmd(),
+		newCacheCmd(),
 		newChaosCmd(),
 		newMockCmd(),
 		newLabCmd(),
