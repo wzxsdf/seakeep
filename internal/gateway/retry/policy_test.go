@@ -256,16 +256,16 @@ func TestDecideBudgetExhausted(t *testing.T) {
 // 口径 2：默认参数 4 次 / 120s / 500ms / 32s 全部显式可查、可配。
 func TestDefaultsPinned(t *testing.T) {
 	d := Defaults()
-	if d.MaxAttempts != DefaultMaxAttempts || d.MaxAttempts != 4 {
+	if d.MaxAttempts != DefaultMaxAttempts || DefaultMaxAttempts != 4 {
 		t.Fatalf("MaxAttempts = %d, want 4", d.MaxAttempts)
 	}
-	if d.TotalBudget != DefaultTotalBudget || d.TotalBudget != 120*time.Second {
+	if d.TotalBudget != DefaultTotalBudget || DefaultTotalBudget != 120*time.Second {
 		t.Fatalf("TotalBudget = %v, want 120s", d.TotalBudget)
 	}
-	if d.Base != DefaultBase || d.Base != 500*time.Millisecond {
+	if d.Base != DefaultBase || DefaultBase != 500*time.Millisecond {
 		t.Fatalf("Base = %v, want 500ms", d.Base)
 	}
-	if d.Cap != DefaultCap || d.Cap != 32*time.Second {
+	if d.Cap != DefaultCap || DefaultCap != 32*time.Second {
 		t.Fatalf("Cap = %v, want 32s", d.Cap)
 	}
 }

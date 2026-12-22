@@ -124,7 +124,7 @@ func TestCompareFailsafeAttemptsAndDelays(t *testing.T) {
 	errBoom := errors.New("boom")
 	var mu sync.Mutex
 	var stamps []time.Time
-	_, _ = failsafe.NewExecutor[any](rp).Get(func() (any, error) {
+	_, _ = failsafe.With[any](rp).Get(func() (any, error) {
 		mu.Lock()
 		stamps = append(stamps, time.Now())
 		mu.Unlock()
@@ -184,7 +184,7 @@ func TestCompareFailsafeBudgetWindow(t *testing.T) {
 	errBoom := errors.New("boom")
 	var mu sync.Mutex
 	attempts := 0
-	_, _ = failsafe.NewExecutor[any](rp).OnFailure(func(e failsafe.ExecutionDoneEvent[any]) {
+	_, _ = failsafe.With[any](rp).OnFailure(func(e failsafe.ExecutionDoneEvent[any]) {
 		mu.Lock()
 		attempts = e.Attempts()
 		mu.Unlock()

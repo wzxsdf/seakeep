@@ -1,16 +1,14 @@
-// Package retry 实现「安全窗口内」的重试与退避（设计 §6.4，ADR-0004）。
+// Package retry 实现「安全窗口内」的重试决策与退避（设计 §6.4，ADR-0004）。
 //
-// 职责：
-//   - 安全重试窗口判定：尚未向客户端转发任何内容事件之前才允许重试
-//     （前导缓冲 message_start/ping 直到第一个 content_block_start）；
-//   - 错误类别 → 是否重试、是否换上游（Transient/Throttle/Capacity 可重试，
-//     Quota/Capability/Auth/Fatal 不重试，Capability 必须原样透传错误体）；
-//   - 指数退避 + full jitter（base 500 ms、cap 32 s），retry-after 作为下界；
-//   - 跨层治理：识别客户端重试指纹，削减本层 max_attempts，防止重试叠乘。
+// 已落地（T3.1，决策与退避的纯逻辑）：
+//   - Facts：结构化决策事实。分类复用 protocol/anthropic 的 ClassifyResponse
+//     （T1.2a 合并，单一事实源）；本包补齐 x-should-retry 三态与已解析的 retry-after；
+//   - Policy.Decide：类别动作 → 头覆盖 → 等待合成 → 预算/attempt 上限，产出
+//     Decision{Retry, Wait, Class, SwitchUpstream, Stop}——只做决策，不睡眠、不路由；
+//   - Backoff：全抖动采样 rand(0, min(cap, base·2^n))，base 500ms、cap 32s，
+//     retry-after 作等待下界；时间与随机源经 internal/testutil 注入。
 //
-// 边界：时间与随机数一律通过接口注入（internal/testutil），保证测试确定性；
-// 不持有 HTTP 连接，不感知上游具体地址。对照库 sony/gobreaker、
-// sethvargo/go-retry、failsafe-go 只允许出现在 _test.go（ADR-0007）。
-//
-// 计划任务：T3.1（退避）、T3.2（前导缓冲与安全窗口）、T3.7（跨层治理）。
+// 边界：不持 HTTP 连接，不感知上游地址；对照库只允许出现在 _test.go（ADR-0007）。
+// 尚未落地：安全重试窗口与前导缓冲（T3.2）；跨层重试治理 client_fingerprint（T3.7）；
+// 多上游路由（T3.5）。UpstreamError.class / should_retry 的事件上报接线归 M3 后续任务。
 package retry
