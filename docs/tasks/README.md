@@ -27,7 +27,8 @@
 | T2.4 | done | 2026-12-21 | a 段关联键（PR #21 → `7ebe543`）+ b 段计价（PR #22 → `0910914`） |
 | T2.5 | done | 2026-12-21 | 缓存健康 a 段（PR #25 → `c9b3ba5`）+ b 段 TTL 提示（PR #26 → `dc8aa1c`）；M2 出口复核 + tag `v0.2`（2026-12-22）；验收 1 真实会话挂账由人执行 |
 | T3.1 | done | 2026-12-22 | 重试器与退避（[PR #27](https://github.com/wzxsdf/seakeep/pull/27) → `cc9a276`；审查 Approve——五变异全抓、分类器复用协议层的架构出入获认可） |
-| T3.2– | planned | — | M3 按序推进；下一棒 T3.2 前导缓冲与安全重试窗口（依赖 T3.1 ✅、T1.5 ✅） |
+| T3.2 | drafted | 2026-12-22 | 前导缓冲与安全重试窗口；任务包已代笔（六项口径 + 拆段建议 a/b）待人批准（见 [T3.2.md](T3.2.md)） |
+| T3.3– | planned | — | M3 按序推进（依赖 T3.2） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
