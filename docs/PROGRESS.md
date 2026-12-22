@@ -10,7 +10,9 @@
 > 最后更新：2026-12-23（**T3.2 ✅ 整体 done——a [PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c` +
 > b [PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`，双段审查 Approve；验收 4（真实 Claude Code
 > 前导期断连无感知）由人执行挂账**；**下一棒 T3.3 四段超时与保活——任务包待起草，代笔待批准**；
-> windows TTFT 修复 A/B、`TestPump` 竞态修复两案仍待拍板；E5 真实会话仍待人跑）
+> **T3.3 四段超时与保活——任务包已起草（代笔），待人批准**（[T3.3.md](tasks/T3.3.md)：六项口径 +
+> 拆段建议 a/b；ttft 落点=T3.2 前导循环零新机制）；windows TTFT 修复 A/B、`TestPump` 竞态修复
+> 两案仍待拍板；E5 真实会话与 T3.2 验收 4 仍待人跑）
 
 ## 一句话状态
 
@@ -53,7 +55,11 @@ serve 默认启用重试（4/120s + flag）、等待走注入时钟（Clock.Afte
 （protocol StreamErrorClass，unknown→Fatal）、观测三件套（attempts 累加 + retry_wait 直方图 +
 诊断头 attempts:2/ttft 含重试等待）。**核查漏项如实结清：x-seakeep-attempts v0.1 已有（恒 1），
 b 段传真实值 + 补 ttft 头。T3.2 全段就绪；验收 4（真实 Claude Code 前导期断连无感知）由人执行挂账。**
-**M3 下一棒：T3.3 四段超时与保活——任务包待起草（代笔待批准）。**
+**M3 下一棒：T3.3 四段超时与保活任务包已起草（2026-12-23 代笔，待人批准）**
+（[T3.3.md](tasks/T3.3.md)：connect/ttft/stream_idle/max_duration 四段可配 + stalled 观测位 +
+保活补发 ping + C11 配置校验与 `TestContract_C11`；六项口径各带建议值（ttft 落点=T3.2 前导循环 /
+watchdog+cancel 机制 / Stalled 新标志 / keepalive_gap=100s 且生成字节不进 tap / 装配期校验 /
+五 flag 面）；拆段建议 a/b）。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
@@ -76,21 +82,21 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T3.2.md（本任务包——尤其「口径待拍板」「已知风险与坑」「拆段建议」三节）
-6. docs/adr/0004（窗口语义规范来源）；docs/01-设计构想.md 的 §6.4；docs/tasks/T3.1.md（决策层接口）
+5. docs/tasks/T3.3.md（本任务包——尤其「口径待拍板」「已知风险与坑」「拆段建议」三节）
+6. docs/01-设计构想.md 的 §6.3（四段表）与 §3 C11（看门狗契约）；docs/tasks/T3.2.md（窗口与
+   attempt 循环——ttft 落点）；docs/contract-coverage.md（C11 待实现行）
 
-当前状态：T3.1 已落账（`cc9a276`）；T3.2 任务包已起草（六项口径 + 拆段建议 a/b），待人批准。
-本次按情形做：
+当前状态：T3.2 已落账（`6b61d3c` + `7105db8`，验收 4 由人执行挂账）；T3.3 任务包已起草
+（六项口径 + 拆段建议 a/b），待人批准。本次按情形做：
 （a）人对口径/拆段有修订或疑问 → 按人的拍板更新任务包（状态 drafted → approved），呈报最终 ≤15 行
       计划，等确认后开工；批准前不写任何代码。
 （b）人已批准（或上一会话已改 approved）→ 按包内 ≤15 行计划开工（拆段拍板决定 a 先行或整体）：
-      分支 t/T3.2-window；先红后绿（红提交独立）；实现 diff ≤ 800 行/段；不改既有测试（必须改时
-      停下说明并获 §8.3 批准——metrics attempts 语义已预申报）；**真实二进制冒烟固定节是 PR 固定
-      交付物——本任务起冒烟真实重试形态（mock 500-一次-后-200 → 观察重试序列与诊断头）**；
-      数字当场取数；终树 make check 后开 PR。
-（c）人已跑完验收 4 真实会话（Claude Code 前导期断连无感知；会给 mock 脚本与结果）→ 如实记录进
-      任务包证据节（docs 提交直接上 main）。
-（d）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.2 包内）。
+      分支 t/T3.3-timeouts；先红后绿（红提交独立）；实现 diff ≤ 800 行/段；不改既有测试（必须改时
+      停下说明并获 §8.3 批准）；**真实二进制冒烟固定节是 PR 固定交付物（b 段 mock 慢流三观察点
+      真实形态）**；数字当场取数；终树 make check 后开 PR。
+（c）人已跑完 T3.2 验收 4 或 T3.3 相关真实会话（会给结果）→ 如实记录进对应任务包证据节
+      （docs 提交直接上 main）。
+（d）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.3 包内）。
 （e）人指定先做 #23 / #24 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
