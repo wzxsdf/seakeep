@@ -92,6 +92,7 @@ func scriptedStreamUpstream(t *testing.T, script func(n int) [][]byte) (*httptes
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		n := int(calls.Add(1))
+		w.Header().Set("Content-Type", "text/event-stream")
 		for _, f := range script(n) {
 			_, _ = w.Write(f)
 		}
