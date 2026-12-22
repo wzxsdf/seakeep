@@ -135,11 +135,13 @@ const (
 )
 
 // windowFailure 描述一次未交付的窗口失败；preamble 是已缓冲的原始字节
-// （流内 error 透传时原样写给客户端）。
+// （流内 error 透传时原样写给客户端）；errType 是流内 error 事件的 error.type
+// （b 段口径 3：分类进 protocol.StreamErrorClass）。
 type windowFailure struct {
 	kind     windowFailKind
 	preamble []byte
 	err      error
+	errType  string
 }
 
 // errPreambleTooLarge 表示前导缓冲超过上限（网关自身的错误，转 502）。
@@ -163,7 +165,7 @@ func isPreambleKind(k anthropic.StreamKind) bool {
 // pumpLoop 继续 Streaming → Done/Truncated（v0.1 语义不变）。未见内容证据而
 // EOF/读错误/流内 error/前导超限 → 返回 (false, 已解析统计, 失败描述)，此刻客户端
 // 零字节、头未写出。onEvent 照常收到前导期事件（遥测旁路不缺席，且只此一次）。
-func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64) (bool, PumpResult, *windowFailure) {
+func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64, attempts int, fb *time.Duration) (bool, PumpResult, *windowFailure) {
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
@@ -202,9 +204,15 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 					continue
 				}
 				if se.Kind == anthropic.StreamError && !exit {
-					// 仍在窗口内的 error 事件：失败但可透传（原文在 buf）。
+					// 仍在窗口内的 error 事件：失败但可透传（原文在 buf）；
+					// error.type 留给决策层分类（b 段口径 3）。
 					// exit 之后的 error 属内容阶段，字节照常透传（v0.1 语义）。
-					return fail(windowStreamError, errors.New("gateway: 前导内收到流内 error 事件"))
+					return false, res, &windowFailure{
+						kind:     windowStreamError,
+						preamble: buf,
+						err:      errors.New("gateway: 前导内收到流内 error 事件"),
+						errType:  anthropic.StreamErrorType(ev.Data),
+					}
 				}
 				if se.Kind == anthropic.StreamMessageStop {
 					sawStop = true // 无内容完整流：成功出口
@@ -218,7 +226,7 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 				exit = true
 			}
 			if exit {
-				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent)
+				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent, attempts, fb)
 			}
 		}
 		if rerr != nil {
@@ -230,12 +238,13 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 	}
 }
 
-// pumpWindowedExit 是窗口出口：写头（透传 + 剥 Content-Length）+ 放行前导原文 +
+// pumpWindowedExit 是窗口出口：写诊断头 + 写头（透传 + 剥 Content-Length）+ 放行前导原文 +
 // 交 pumpLoop 继续（前导解码器原样续流——事件与字节都不重复）。出口写客户端失败时
 // 头已发出无法重试，按泵语义记 res.Err 如实收尾。
-func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event)) (bool, PumpResult, *windowFailure) {
+func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event), attempts int, fb *time.Duration) (bool, PumpResult, *windowFailure) {
 	rc := http.NewResponseController(w)
-	copyResponseHeader(w, resp, 1, true)
+	setTTFTHeader(w, fbDeref(fb))
+	copyResponseHeader(w, resp, attempts, true)
 	w.WriteHeader(resp.StatusCode)
 	var werr error
 	_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
@@ -264,4 +273,12 @@ func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sa
 func isEventStream(ct string) bool {
 	mt, _, err := mime.ParseMediaType(ct)
 	return err == nil && mt == "text/event-stream"
+}
+
+// fbDeref 解引用首字节时延观测位（nil 安全——零 hook 路径无观测）。
+func fbDeref(fb *time.Duration) time.Duration {
+	if fb == nil {
+		return 0
+	}
+	return *fb
 }

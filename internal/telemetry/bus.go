@@ -42,6 +42,8 @@ type Event struct {
 	Truncated       bool
 	DurationMS      int64
 	FirstByte       time.Duration // 上游首响应体字节时延；0 = 无响应体字节（上游未达/空体）。保留 Duration 而非 ms 整数：亚毫秒样本不丢精度（回环 TTFT 主体就在毫秒以下）
+	Attempts        int           // T3.2b：总尝试数（含失败 attempt，≥1）；零值按 1 计（旧生产者兼容）
+	RetryWaitMS     int64         // T3.2b：各次重试决策等待之和（进入等待即计）
 	Err             string        // 网关侧错误摘要（网关自身生成的消息，不含密钥）；正常收尾为空
 
 	// 关联键（设计 §8.2，T2.4a）：全部空串语义——取不到就是空。高基数，与 Model
