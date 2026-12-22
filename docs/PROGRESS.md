@@ -7,9 +7,10 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-22（**M2 收官：出口标志已复核（真实二进制冒烟全过）+ tag `v0.2` → `a2bc543` 已打**；
-> **T3.1 五项口径人已拍板「按建议执行」→ 实现开工**（分支 t/T3.1-retry，先红后绿）；E5 真实会话对照
-> 仍待人跑（不阻塞，跑完 docs 提交回填））
+> 最后更新：2026-12-22（**M2 收官：tag `v0.2` → `a2bc543` 已打**；**T3.1 实现完成——
+> [PR #27](https://github.com/wzxsdf/seakeep/pull/27) 已开出、CI 四门绿，待人审查**
+> （要点：分类器复用协议层单一事实源，架构面出入请在审查时确认）；E5 真实会话对照仍待人跑；
+> ⚠️ main `804f53a` 的 windows CI 红×2——粗时钟 runner 上 TTFT 漏记，修复方案待拍板（挂账区））
 
 ## 一句话状态
 
@@ -34,19 +35,23 @@ Approve——变异 4/4 被抓、声明数字零偏差、TTL 提示经真实 12 
 入 gotchas，下个 PR 起恢复）**。**M2 五任务全部完成——出口标志已复核（2026-12-22：真实二进制 `v0.1-53-ga2bc543` + mock 上游 6 轮，
 `usage` 6 请求/1 失败、`failures` 500 那轮、`cache` 64.4% + 时间线判定全对；serve 仅四项启动参数，零 OTel）**，
 **tag `v0.2` → `a2bc543` 已打**（复核证据摘要写进 tag 注释）。[E5 报告](experiments/E5-cache-miss-attribution.md)
-真实会话对照待人跑回填（不阻塞）。**M3 已开工——T3.1 重试器与退避获批（2026-12-22 人拍板「按建议执行」，
-五项口径按建议值）**
-（[T3.1.md](tasks/T3.1.md)：分类决策 + 全抖动退避 + 预算，纯逻辑不接线（T3.2 接线）；01 §6.4 分类表为
-规范来源；对照测试 vs sethvargo/go-retry + failsafe-go 只在 _test.go（ADR-0007））。
+真实会话对照待人跑回填（不阻塞）。**M3 已开工——T3.1 重试器与退避实现完成（2026-12-22 人拍板「按建议执行」）：
+[PR #27](https://github.com/wzxsdf/seakeep/pull/27) 已开出、CI 四门全绿，待人审查**
+（红 `f0e8383` +773 → 绿 `1bf3472` Go 实现 401/−20；retry 覆盖率 91.7%/testutil 100%、fuzz 259 万次
+0 失败、冒烟固定节回归形态；testutil Clock/Rand 首次落地。**审查要点：分类器复用 T1.2a 的
+`anthropic.ClassifyResponse`（单一事实源）而非任务包原定的新建 class.go——架构面出入请人确认**
+（[T3.1.md](tasks/T3.1.md) 证据节有完整披露））。
 M1 ✅ done，tag `v0.1` 已打。
 
 ## 现在该做什么（照着做即可）
 
-1. **T3.1 实现已开工**（分支 t/T3.1-retry，先红后绿；五项口径 2026-12-22 已按建议值拍定）——PR 开出后
-   在「审查与对抗」回填编号，等你审查；合并只由人完成。
-2. （不阻塞）**跑验收 1 真实会话**（费用你确认；脚本见下方启动指令 (c)）→ 实现/后续会话取数回填
+1. **审查 [PR #27](https://github.com/wzxsdf/seakeep/pull/27)**（T3.1，CI 四门绿）——重点：分类器复用
+   的架构面出入（PR 置顶披露节）；合并只由人完成。
+2. **拍板 windows TTFT flake 的修复**（main `804f53a` windows CI 红×2，根因与方案见挂账区末行——
+   生产代码修复（推荐）或容忍重跑，二选一；均在你）。
+3. （不阻塞）**跑验收 1 真实会话**（费用你确认；脚本见下方启动指令 (c)）→ 实现/后续会话取数回填
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
-3. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) 小 PR 留人定。
+4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) 小 PR 留人定。
 
 ### 启动指令（当前任务：M3 T3.1 重试器与退避——已批准（按建议执行），实现中）
 
@@ -59,13 +64,12 @@ M1 ✅ done，tag `v0.1` 已打。
 5. docs/tasks/T3.1.md（本任务包——尤其「口径待拍板」「已知风险与坑」两节）
 6. docs/adr/0007（对照库只在 _test.go）；docs/01-设计构想.md 的 §6.4（分类表与退避口径）
 
-当前状态：M2 收官（tag `v0.2` → `a2bc543`，出口标志已复核）；T3.1 已批准（五项口径按建议值，
-2026-12-22），实现中。本次按情形做：
-（a）T3.1 的 PR 已开出 → 审查（下方「审查与对抗」）；合并只由人完成。
-（b）T3.1 未完成 → 按任务包内 ≤15 行计划续做：分支 t/T3.1-retry；先红后绿（红提交独立，retry
-      包编译红）；实现 diff ≤ 800 行；不改既有测试（必须改时停下说明并获 §8.3 批准）；**真实二进制
-      冒烟固定节是 PR 固定交付物（T2.5b minor-1 教训，本任务为回归形态 + 如实标注接线归 T3.2）**；
-      数字落笔前当场重跑取数（gotchas 硬动作）；终树 make check 后开 PR。
+当前状态：M2 收官（tag `v0.2` → `a2bc543`）；T3.1 已实现，[PR #27](https://github.com/wzxsdf/seakeep/pull/27)
+待审查。本次按情形做：
+（a）审查 #27（下方「审查与对抗」）；审查通过由人合并。
+（b）人对 #27 提出修订 → 实现会话按审查意见在 t/T3.1-retry 分支处置后重推（不改验收口径；
+      改既有测试须 §8.3 获批）。
+（b2）人拍板 windows TTFT flake 修复（挂账区末行两案）→ 单独小 PR 走（不在 T3.1 任务包内）。
 （c）人已跑完验收 1 真实会话（会给 data-dir）→ 取数（seakeep cache --session + --json）回填 E5
       对照表（docs 提交直接上 main）。
 （d）人指定先做 #23 / #24 小 PR → 按「一个会话一个任务」单独走。
@@ -73,11 +77,12 @@ M1 ✅ done，tag `v0.1` 已打。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；下一个 PR 是 T3.1 的，开出后在此回填编号。T2.5b / [PR #26](https://github.com/wzxsdf/seakeep/pull/26) 已审——**Approve**（评论承载，变异 4/4 被抓））
+### 审查与对抗（合并前做；当前待审：**T3.1 / [PR #27](https://github.com/wzxsdf/seakeep/pull/27)**。T2.5b / [PR #26](https://github.com/wzxsdf/seakeep/pull/26) 已审——**Approve**（评论承载，变异 4/4 被抓））
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.1.md 的验收节，审查 T3.1 的 PR（编号开出后回填；含置顶 §8.3 与真实二进制冒烟固定节——固定节自 T2.5b 起是必查项）。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.1.md 的验收节，审查 [PR #27](https://github.com/wzxsdf/seakeep/pull/27)（含置顶 §8.3 与真实二进制冒烟固定节——固定节自 T2.5b 起是必查项；
+**「与任务包的出入」第 1 条（分类器复用）是架构面出入，请给出明确认可或否决**）。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -142,6 +147,18 @@ M1 ✅ done，tag `v0.1` 已打。
 - **T2.5a 审查 nit-1（挂账，随 T2.5b）**：`TestExplain_SessionTurnsPlan` 的防漂移牙齿与 T2.3 叙述不同——M3 探针实测去掉 `INDEXED BY` 断言不红（优化器在此数据分布下自然选同一索引），真正的牙齿是「索引被删 → INDEXED BY 响亮报错」；两种机制都有效，测试注释一行写实即可（改测试文件，届时 §8.3 披露）→ ✅ **已随 T2.5b 合并关闭（PR #26 → `dc8aa1c`；§8.3 纯注释，审查者逐字核对与当时实测一致）**
 - **T2.5 验收 1 / E5 真实会话对照（挂账，由人执行）**：脚本已呈报（`seakeep serve --data-dir` + Claude Code 指过来跑 ≥10 轮含工具调用）；跑完把 data-dir 交给会话，取数回填 [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）——不阻塞 v0.2 打标
 - **T2.5b 审查 minor-1（流程先例，2026-12-22 起）**：本 PR 缺「真实二进制冒烟固定节」（b 段计划没把它列为交付物 + 收尾按变更面推断可省）——审查者独立补跑救场；**下个 PR 起冒烟固定节恢复为 PR 固定项**，已写进启动指令 (b) 与 gotchas
+- **windows runner 粗时钟 → TTFT 漏记（2026-12-22 发现；main `804f53a` windows CI 红×2，待拍板）**：
+  `TestServe_MetricsEndpoint`（serve_test.go:496）连红两次，`ttft count = 0, want 1`；同树 ubuntu/macos
+  绿、本地 windows `-race -count=200` 绿、纯 docs 提交（Go 代码树与绿的 `a2bc543` 全同）。根因（非可见性竞态——
+  `Metrics.Handle` 里 requests 与 ttft 是同一次同步处理先后更新）：windows-latest runner 的单调时钟**粗粒度**，
+  亚刻度的真实首字节时延 `time.Since` 精确返回 0 → `firstByteReader` 保持 0（proxy.go:58 注释
+  「真实到达不可能为 0」的假设被打破）→ `Metrics.Handle` 守卫 `if e.FirstByte > 0`（metrics.go:110）
+  把「量到 0」误判为「无响应体」不 Observe。**这是生产指标缺陷**（粗时钟 Windows 上 TTFT 漏记），
+  时间敏感家族第 6 例（与第 1–5 例的挂钟/阈值/异步不同源）。CI 日志佐证：同 runner 多请求 `ttft_ms:0`。
+  已按纪律停重跑（连续 2 次失败）。修复二选一（人拍板，单独小 PR 走，不进 T3.1 任务包）：
+  **A（推荐）**：`Event` 增 `HasFirstByte bool`（core 在 n>0 时恒置位，哪怕量到 0），metrics 守卫改 bool——
+  语义上不再把「量到 0」与「无体」混同；现有测试零改动即可在粗时钟 runner 上转绿。
+  **B**：测试断言放宽（不推荐——把生产缺陷藏进测试容忍度）。
 - **CI macos runner 窗口性故障（2026-12-21 15:38Z–17:42Z，已收尾）**：macos 作业连续 8 次 cancelled（恰 15 分钟零步骤——基建签名，gotchas 有完整事实链与处置口径）；同期 ubuntu/windows/cross-build 三门在每个提交上都绿。→ ✅ **已收尾**：窗口 17:43Z 恢复后两笔补跑均绿（合并提交 `dc8aa1c`、落账提交 `a3b2464` 各自四门全绿）；重试纪律留档——连续重试 2 次仍取消就停下记录事实链，等窗口恢复再补，不空转消耗 runners。尾注（2026-12-22）：`748745f` 自身的 run 随后也以 15m4s failure 收尾（同一窗口签名，第 9 次）——其内容（纯 docs）已被 `a2bc543` 的绿树完整覆盖，不再补跑空耗 runners
 - **T2.5a 审查 nit-2（挂账，后续迁移设计留意）**：maxBatchRows 随迁移持续收缩——v3 后 862 对默认 BatchSize 500 余量 1.7×；每加 6 列约 −137（862 → 725 → 588），与默认 500 渐近。当前无问题；届时上限护栏与默认值的间距值得一句注释
 - **`261b100` 推 main 后 CI 未等到结果（2026-12-21 落账时发现）**：T2.5 任务包代笔提交在 main 的 CI macos 作业 **cancelled**（15m4s，runner 挂起后被取消，非测试红）——推送后未等 CI 就收会话，3 小时后落账才发现；同树的合并提交 `c9b3ba5` 四门全绿复证为环境抖动。动作纪律：**推 main 后必须等到 CI 出结果再收会话**
