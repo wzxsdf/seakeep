@@ -489,7 +489,6 @@ func (p *Proxy) nonStreamLimit() int64 {
 
 // errClientWriteFailed 标记「响应头已发出后的写客户端失败」：ServeHTTP 据此
 // 静默收尾（与 pumpStream 同语义），不再写网关错误体（审查 minor-2）。
-var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
 
 // copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
 // readNonStream 把非流式响应体限长读入。此刻头未写出——缓冲阶段天然是重试窗口

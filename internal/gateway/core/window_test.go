@@ -296,7 +296,7 @@ func TestWindowNonStreamExhaustedPassthroughLastResponse(t *testing.T) {
 		n := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"attempt":%d}`, n)))
+		_, _ = fmt.Fprintf(w, `{"attempt":%d}`, n)
 	}))
 	t.Cleanup(func() { up.Close() })
 
