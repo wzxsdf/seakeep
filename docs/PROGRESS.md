@@ -7,10 +7,9 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-23（**T3.2 a 段 ✅ done——[PR #28](https://github.com/wzxsdf/seakeep/pull/28) →
-> `6b61d3c`，审查 Approve（白名单制精化获认可、变异含两条挂死形态的决定性证明、数字零偏差）**；
-> **b 段开工**（真实 Policy 装配 + Clock.After + 指标/诊断头 + serve flag + 真实重试形态冒烟）；
-> macos 饥饿今日五次零步取消——`7afc3cf` 补跑即绿、其余被绿树覆盖或由人以其余证据裁决合并（挂账区有事实链）；
+> 最后更新：2026-12-23（**T3.2 ✅ 整体 done——a [PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c` +
+> b [PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`，双段审查 Approve；验收 4（真实 Claude Code
+> 前导期断连无感知）由人执行挂账**；**下一棒 T3.3 四段超时与保活——任务包待起草，代笔待批准**；
 > windows TTFT 修复 A/B、`TestPump` 竞态修复两案仍待拍板；E5 真实会话仍待人跑）
 
 ## 一句话状态
@@ -47,9 +46,14 @@ Approve——变异 4/4 被抓、声明数字零偏差、TTL 提示经真实 12 
 环境注记入挂账）**：泵状态机 + 前导缓冲 + `RetryFactory` 注入（nil=现状单次重试语义；窗口缓冲本身
 按 ADR-0004 已进生产路径）+ 非流式同窗；红 `fec611b` +376 → 绿 +339/−68，core 覆盖率 87.2%
 （审查者补测记账）。
-**b 段 🔧 实现中**：真实 Policy 装配 + Clock.After 等待注入 + 指标（attempts 累加 + retry 直方图，
-metrics 既有断言改动已预申报 §8.3）+ 诊断头 + serve flag + **真实重试形态冒烟** + 流内 error 分类
-映射（protocol StreamErrorClass）+ nit-1/nit-2。
+**b 段 ✅ done（2026-12-23，[PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`，merge；
+审查 Approve——**真实重试形态冒烟五形态全过**（审查者加跑 always-500 耗尽透传 + /metrics 实测累加）、
+变异 3 条全红、§8.3 预申报流程正确闭环、覆盖率六包全达标；nit-1 无需行动、nit-2 前向标记归 T3.7）**：
+serve 默认启用重试（4/120s + flag）、等待走注入时钟（Clock.After + ctx 取消）、流内 error 分类
+（protocol StreamErrorClass，unknown→Fatal）、观测三件套（attempts 累加 + retry_wait 直方图 +
+诊断头 attempts:2/ttft 含重试等待）。**核查漏项如实结清：x-seakeep-attempts v0.1 已有（恒 1），
+b 段传真实值 + 补 ttft 头。T3.2 全段就绪；验收 4（真实 Claude Code 前导期断连无感知）由人执行挂账。**
+**M3 下一棒：T3.3 四段超时与保活——任务包待起草（代笔待批准）。**
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
@@ -64,7 +68,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) 小 PR 留人定。
 
-### 启动指令（当前任务：M3 T3.2 b 段——真实接线与观测，实现中）
+### 启动指令（当前任务：M3 T3.3 四段超时与保活——任务包待起草，代笔待批准）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -92,7 +96,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；下一个 PR 是 T3.2b 的，开出后在此回填编号。T3.2a / [PR #28](https://github.com/wzxsdf/seakeep/pull/28) 已审——**Approve**（评论承载，变异含两条挂死形态，白名单制精化获认可））
+### 审查与对抗（合并前做；下一个 PR 是 T3.3 的，开出后在此回填编号。T3.2b / [PR #29](https://github.com/wzxsdf/seakeep/pull/29) 已审——**Approve**（评论承载，真实重试形态冒烟五形态全过，变异 3 条全红））
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
@@ -114,7 +118,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | M0 立项与环境 | — | ✅ done（2026-12-09，CI 线上全绿） |
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
 | M2 看得见 | v0.2 | ✅ **done（2026-12-21，5/5：T2.1–T2.5 全部合并，T2.5b → `dc8aa1c`）——出口标志已复核（2026-12-22 真实二进制冒烟）、tag `v0.2` → `a2bc543`** |
-| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（T3.1 ✅ → `cc9a276`；T3.2 a 段 ✅ → `6b61d3c`，b 段实现中）** |
+| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（2/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`）——T3.3 下一棒** |
 | M4 串得起来 | v0.4 | 未开始 |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
@@ -163,6 +167,8 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 - **T2.5a 审查 nit-1（挂账，随 T2.5b）**：`TestExplain_SessionTurnsPlan` 的防漂移牙齿与 T2.3 叙述不同——M3 探针实测去掉 `INDEXED BY` 断言不红（优化器在此数据分布下自然选同一索引），真正的牙齿是「索引被删 → INDEXED BY 响亮报错」；两种机制都有效，测试注释一行写实即可（改测试文件，届时 §8.3 披露）→ ✅ **已随 T2.5b 合并关闭（PR #26 → `dc8aa1c`；§8.3 纯注释，审查者逐字核对与当时实测一致）**
 - **T2.5 验收 1 / E5 真实会话对照（挂账，由人执行）**：脚本已呈报（`seakeep serve --data-dir` + Claude Code 指过来跑 ≥10 轮含工具调用）；跑完把 data-dir 交给会话，取数回填 [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）——不阻塞 v0.2 打标
 - **T2.5b 审查 minor-1（流程先例，2026-12-22 起）**：本 PR 缺「真实二进制冒烟固定节」（b 段计划没把它列为交付物 + 收尾按变更面推断可省）——审查者独立补跑救场；**下个 PR 起冒烟固定节恢复为 PR 固定项**，已写进启动指令 (b) 与 gotchas
+- **T3.2 验收 4 / E4 前导期断连（挂账，由人执行）**：真实 Claude Code 指向 serve + mock 脚本化「前导期断连一次」→ Claude Code 无感知（ADR-0004 的端到端实证）；跑完把结果交给会话如实记录进任务包（比照 T2.5 验收 1 形态）——mock 脚本由实现会话准备
+- **T3.2b 审查 nit-2（前向标记，归 T3.7）**：`--retry-attempts 1` 边界与 120s 预算的生产默认——真实 Claude Code 叠乘治理（客户端自身重试 10 次）落地时回头复核默认值是否仍合适
 - **windows runner 粗时钟 → TTFT 漏记（2026-12-22 发现；main `804f53a` windows CI 红×2，待拍板）**：
   `TestServe_MetricsEndpoint`（serve_test.go:496）连红两次，`ttft count = 0, want 1`；同树 ubuntu/macos
   绿、本地 windows `-race -count=200` 绿、纯 docs 提交（Go 代码树与绿的 `a2bc543` 全同）。根因（非可见性竞态——
