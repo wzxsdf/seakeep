@@ -42,11 +42,11 @@ Approve——变异 4/4 被抓、声明数字零偏差、TTL 提示经真实 12 
 「分类器复用协议层单一事实源」获明确认可；minor-1 测试计数 26 实为 25+1 入 gotchas）**：
 红 `f0e8383` +773 → 绿 `1bf3472` Go 实现 401/−20；retry 覆盖率 91.7%/testutil 100%、fuzz 259 万次
 0 失败、冒烟固定节回归形态（审查者双构建对照逐字节一致）；testutil Clock/Rand 首次落地。
-**M3 1/8——T3.2 前导缓冲与安全重试窗口任务包已起草（2026-12-22 代笔，待人批准）**
-（[T3.2.md](tasks/T3.2.md)：泵状态机 `Preamble → Streaming → Done/Truncated` + 前导缓冲 + T3.1 决策接线；
-六项口径各带建议值（注入式接线 nil=现状单次、窗口边界含无内容完整流、流内 error 分类映射 unknown 不重试、
-Clock.After 等待注入、指标/诊断头、serve flag + 非流式同进窗口）；拆段建议 a/b；**C2/C3/C4 契约夹具
-核查结论写进设计依据**（C2 无前导、C4 前导仅 1 帧、字节等式兼容））。
+**M3 1/8——T3.2 a 段开工（2026-12-22 人拍板「按照建议执行」：六项口径全按建议值 + 拆段 a/b 先行）**
+（[T3.2.md](tasks/T3.2.md)：a 段 = 泵状态机 `Preamble → Streaming → Done/Truncated` + 前导缓冲 +
+注入式窗口判定（`RetryController`，nil=现状单次，契约测试零改动）；b 段 = 真实 Policy 装配 + 等待 +
+指标/诊断头 + serve flag + 真实重试形态冒烟；**C2/C3/C4 契约夹具核查结论写进设计依据**
+（C2 无前导、C4 前导仅 1 帧、字节等式兼容））。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
@@ -61,7 +61,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) 小 PR 留人定。
 
-### 启动指令（当前任务：M3 T3.2 前导缓冲与安全重试窗口——任务包已起草（代笔），待人批准）
+### 启动指令（当前任务：M3 T3.2 前导缓冲与安全重试窗口——已批准（按照建议执行），a 段实现中）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
