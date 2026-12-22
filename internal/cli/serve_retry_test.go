@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,14 @@ func TestRetryControllerWaitUsesInjectedClock(t *testing.T) {
 	}
 	done := make(chan bool, 1)
 	go func() { done <- rc.Wait(context.Background(), time.Second) }()
+	// 同步点：等被测 goroutine 注册定时器（否则 Advance 可能跑在注册之前）。
+	deadline := time.Now().Add(2 * time.Second)
+	for clk.PendingTimers() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("Wait 未注册定时器")
+		}
+		runtime.Gosched()
+	}
 	clk.Advance(time.Second)
 	select {
 	case got := <-done:

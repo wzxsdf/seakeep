@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
+	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/record"
@@ -44,6 +45,11 @@ type ServeOptions struct {
 	DataDir       string    // 空 = 不落库（默认）；设置后事件经总线入 SQLite（T2.2）
 	LogLevel      string    // 默认 "info"；非法值装配期显式失败
 	LogOut        io.Writer // 日志输出；nil 取 os.Stderr（测试注入 buffer / io.Discard）
+
+	// T3.2b 口径 6：重试装配。零值取默认（DefaultMaxAttempts / DefaultTotalBudget），
+	// 非法值装配期显式失败；base/cap 按 01 §6.4 定死 500ms/32s 不暴露 flag。
+	RetryAttempts int
+	RetryBudget   time.Duration
 }
 
 func (o ServeOptions) listen() string {
@@ -186,6 +192,27 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	bus.SetDropCounter(metrics.DroppedCounter())
 
 	proxy := core.NewProxy(u)
+
+	// T3.2b 口径 6：默认启用重试（4/120s）；配置装配期校验，每请求构造自己的 Policy
+	//（retry.Policy 是单请求对象）。
+	retryAttempts := opts.RetryAttempts
+	if retryAttempts <= 0 {
+		retryAttempts = retry.DefaultMaxAttempts
+	}
+	retryBudget := opts.RetryBudget
+	if retryBudget <= 0 {
+		retryBudget = retry.DefaultTotalBudget
+	}
+	if _, err := newRetryController(retryAttempts, retryBudget, serveClock{}); err != nil {
+		return nil, nil, fmt.Errorf("serve: 重试配置非法: %w", err)
+	}
+	proxy.RetryFactory = func() core.RetryController {
+		rc, err := newRetryController(retryAttempts, retryBudget, serveClock{})
+		if err != nil {
+			return nil // 装配期已校验，同配置不可达
+		}
+		return rc
+	}
 	var rec *record.Recorder
 	var closers multiCloser
 	if opts.RecordDir != "" {
@@ -281,6 +308,8 @@ func (a *recordAdapter) done(info core.RequestInfo) {
 		Truncated:       info.Truncated,
 		DurationMS:      info.DurationMS,
 		FirstByte:       info.FirstByte,
+		Attempts:        info.Attempts,
+		RetryWaitMS:     info.RetryWaitMS,
 		Err:             errSummary(info.Err),
 		// §8.2 关联键 + 响应元事实（T2.4a）：头与上游给的值一律当不可信输入——
 		// 装配层封顶后才进事件（见 capKey / capToolUses）。Header 在读请求失败的
@@ -427,6 +456,8 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.RecordContent, "record-content", false, "录制请求/响应内容（默认不存内容；内容仍经脱敏）")
 	cmd.Flags().StringVar(&opts.LogLevel, "log-level", "info", "日志级别（debug/info/warn/error；JSON 到 stderr）")
 	cmd.Flags().StringVar(&opts.DataDir, "data-dir", "", "SQLite 数据目录（缺省不落库；元数据入库，正文永不入）")
+	cmd.Flags().IntVar(&opts.RetryAttempts, "retry-attempts", 0, "窗口内重试的总尝试数上限（0 = 默认 4；T3.2b）")
+	cmd.Flags().DurationVar(&opts.RetryBudget, "retry-budget", 0, "重试总时长预算（0 = 默认 120s；T3.2b）")
 	return cmd
 }
 

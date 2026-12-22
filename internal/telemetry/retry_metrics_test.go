@@ -29,7 +29,7 @@ func TestHandleRetryWaitHistogram(t *testing.T) {
 	if got := h.GetSampleCount(); got != 1 {
 		t.Fatalf("retry_wait 样本数 = %d, want 1（无重试请求不产生样本）", got)
 	}
-	if got := h.GetSum(); got != 1500 {
+	if got := h.GetSampleSum(); got != 1500 {
 		t.Fatalf("retry_wait 累计 = %v, want 1500", got)
 	}
 }

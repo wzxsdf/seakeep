@@ -34,6 +34,8 @@ const TokenKindInputEst TokenKind = "input_est"
 var (
 	durationBucketsMs = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000}
 	ttftBucketsMs     = []float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
+	// retryWaitBucketsMs 覆盖重试等待谱（全抖动采样 0–32s 与 retry-after 下界；120s 预算封顶）。
+	retryWaitBucketsMs = []float64{100, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000, 120000}
 )
 
 // Metrics 是 serve 的指标集：七个 seakeep_* 指标（02 §T2.1 清单）+ Handler。
@@ -42,6 +44,7 @@ type Metrics struct {
 	requests  *prometheus.CounterVec // {code, stream}
 	duration  prometheus.Histogram
 	ttft      prometheus.Histogram
+	retryWait prometheus.Histogram
 	attempts  prometheus.Counter
 	truncated prometheus.Counter
 	tokens    *prometheus.CounterVec // {kind}
@@ -67,9 +70,14 @@ func NewMetrics() *Metrics {
 			Help:    "上游首响应体字节时延（毫秒）；无响应体的请求不计入",
 			Buckets: ttftBucketsMs,
 		}),
+		retryWait: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "seakeep_retry_wait_ms",
+			Help:    "重试决策等待时长（毫秒，进入等待即计）；无重试请求不产生样本",
+			Buckets: retryWaitBucketsMs,
+		}),
 		attempts: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "seakeep_attempts",
-			Help: "上游 attempt 次数；v0.2 每请求恒 1（单 attempt），M3 重试落地后按次计",
+			Help: "上游 attempt 次数（含失败 attempt）；T3.2b 起按真实尝试数累加",
 		}),
 		truncated: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "seakeep_stream_truncated_total",
@@ -84,7 +92,7 @@ func NewMetrics() *Metrics {
 			Help: "事件总线因队列满或已关闭而丢弃的事件数（遥测不阻塞请求的代价，验收 1）",
 		}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped)
+	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait)
 	return m
 }
 
@@ -104,7 +112,16 @@ func (m *Metrics) Handle(e Event) {
 		return
 	}
 	m.requests.WithLabelValues(strconv.Itoa(e.Status), strconv.FormatBool(e.Stream)).Inc()
-	m.attempts.Inc()
+	// T3.2b 口径 5：attempts 按真实尝试数累加（Attempts 含失败 attempt）；零值
+	// 防御性按 1 计——旧生产者/未填字段的单请求语义不变。
+	if e.Attempts <= 0 {
+		m.attempts.Inc()
+	} else {
+		m.attempts.Add(float64(e.Attempts))
+	}
+	if e.RetryWaitMS > 0 {
+		m.retryWait.Observe(float64(e.RetryWaitMS))
+	}
 	m.duration.Observe(float64(e.DurationMS))
 	if e.FirstByte > 0 {
 		m.ttft.Observe(float64(e.FirstByte) / float64(time.Millisecond))

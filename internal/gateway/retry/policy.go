@@ -169,4 +169,5 @@ func (p *Policy) Elapsed() time.Duration { return p.cfg.Clock.Now().Sub(p.start)
 // wallClock 生产缺省时钟；假实现在 internal/testutil（边界：不进生产路径）。
 type wallClock struct{}
 
-func (wallClock) Now() time.Time { return time.Now() }
+func (wallClock) Now() time.Time                         { return time.Now() }
+func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
