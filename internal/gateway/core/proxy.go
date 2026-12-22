@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/sse"
 )
@@ -32,6 +33,31 @@ type Proxy struct {
 	OnRequestDone        func(RequestInfo) // 每请求收尾恰好一次；与 CaptureResponse 搭配
 	CaptureResponse      bool              // true 时捕获响应体进 RequestInfo.ResponseBody（content 模式才开，省内存）
 	CaptureResponseLimit int64             // 捕获上限；<=0 取 DefaultNonStreamLimit
+
+	// T3.2a 起的安全重试窗口（ADR-0004）：RetryFactory 每请求调用一次取得决策器
+	//（retry.Policy 是单请求对象，并发请求各持各的）；nil = 现状单次 attempt 语义
+	//（契约测试黑盒直打的路径零改动）。PreambleLimit 是前导缓冲上限，<=0 取默认。
+	RetryFactory  func() RetryController
+	PreambleLimit int64
+}
+
+// DefaultPreambleLimit 是前导缓冲上限默认值：1 MiB。合法前导（message_start、ping）
+// 远小于此；超限即病态上游——中止而非膨胀内存（AGENTS：无上限缓冲禁止）。
+const DefaultPreambleLimit = 1 << 20
+
+// RetryController 是窗口内失败后的决策与等待（T3.1 retry.Policy 的行为面 + 等待）。
+// core 不构造它：决策与等待的具体实现由装配层注入，等待被取消（客户端断开等）
+// 返回 false，attempt 循环随即如实失败。
+type RetryController interface {
+	Decide(f retry.Facts) retry.Decision
+	Wait(ctx context.Context, d time.Duration) bool
+}
+
+func (p *Proxy) preambleLimit() int64 {
+	if p.PreambleLimit <= 0 {
+		return DefaultPreambleLimit
+	}
+	return p.PreambleLimit
 }
 
 // RequestInfo 是一次请求收尾的摘要快照（T1.7b）。core 不 import record：这里只给
@@ -188,77 +214,172 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	if hs != nil {
 		hs.header, hs.meta, hs.metaErr, hs.body = req.Header, req.Meta, req.MetaErr, req.Body
 	}
-	resp, err := p.attempt(r.Context(), req)
-	if err != nil {
-		// 上游不可达/被取消：此刻尚未向客户端写过任何字节，可以安全报错。
-		if hs != nil {
-			hs.err = err
-		}
-		writeGatewayError(w, http.StatusBadGateway, "api_error",
-			fmt.Sprintf("上游连接失败：%v", err), true)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }() // 所有路径都要归还连接（手册 §7 资源项）
-	if hs != nil {
-		hs.status = resp.StatusCode
-		hs.ct = resp.Header.Get("Content-Type")
-		hs.upstreamRequestID = resp.Header.Get("Request-Id")
-		if p.CaptureResponse {
-			hs.respBody = &bytes.Buffer{}
-			resp.Body = &captureReader{rc: resp.Body, buf: hs.respBody, limit: p.captureLimit(), full: &hs.respFull}
-		}
-		// FirstByte 记点包在最外层：无论流式（泵读）还是非流式（缓冲拷贝），
-		// 首个 n>0 的 Read 都经过这里。仅 hook 路径有此包装——零 hook 零包装（T1.7b 口径）。
-		resp.Body = &firstByteReader{rc: resp.Body, start: hs.start, dst: &hs.firstByte}
+
+	// 每请求一个决策器（retry.Policy 是单请求对象，经工厂取得；并发请求各持各的）。
+	// nil = 现状单次 attempt 语义（T3.2a 口径 1：契约测试黑盒路径零改动）。
+	var rc RetryController
+	if p.RetryFactory != nil {
+		rc = p.RetryFactory()
 	}
 
-	if isEventStream(resp.Header.Get("Content-Type")) {
-		// SSE：头透传（剥 Content-Length——流式无定长，§6.1 兑现 T1.4 挂账）后进泵。
-		copyResponseHeader(w, resp, 1, true)
-		w.WriteHeader(resp.StatusCode)
-		res := pumpStream(r.Context(), w, resp, p.writeTimeout(), p.streamTap(hs))
+	for {
+		resp, err := p.attempt(r.Context(), req)
+		if err != nil {
+			// 传输失败：从未向客户端写过任何字节。
+			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now())) {
+				continue
+			}
+			if hs != nil {
+				hs.err = err
+			}
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游连接失败：%v", err), true)
+			return
+		}
+
+		// 每个 attempt 的观测视图：交付时才回填 hs（跨 attempt 事实归属 = 最终交付方）。
+		// 仅 hook 路径有包装——零 hook 零包装（T1.7b 口径不变）。
+		var (
+			fb      time.Duration
+			facts   anthropic.ResponseFacts
+			capBuf  *bytes.Buffer
+			capFull bool
+		)
 		if hs != nil {
-			hs.respBytes, hs.events, hs.parseErrs, hs.truncated = res.Bytes, res.Events, res.ParseErrs, res.Truncated
-			if res.Err != nil {
-				hs.err = res.Err
+			resp.Body = &firstByteReader{rc: resp.Body, start: hs.start, dst: &fb}
+			if p.CaptureResponse {
+				capBuf = &bytes.Buffer{}
+				resp.Body = &captureReader{rc: resp.Body, buf: capBuf, limit: p.captureLimit(), full: &capFull}
 			}
 		}
-		if p.OnPumpDone != nil {
-			p.OnPumpDone(res)
+
+		if isEventStream(resp.Header.Get("Content-Type")) {
+			// SSE：头在窗口出口才写（T3.2a 核心改动——头一发出就无法重试）。
+			delivered, res, wfail := pumpWindowed(r.Context(), w, resp, p.writeTimeout(), p.tapFor(hs, &facts), p.preambleLimit())
+			if delivered {
+				_ = resp.Body.Close() // 每条路径显式归还连接（手册 §7 资源项）
+				if hs != nil {
+					hs.status = resp.StatusCode
+					hs.ct = resp.Header.Get("Content-Type")
+					hs.upstreamRequestID = resp.Header.Get("Request-Id")
+					hs.respBytes, hs.events, hs.parseErrs, hs.truncated = res.Bytes, res.Events, res.ParseErrs, res.Truncated
+					hs.firstByte, hs.facts = fb, facts
+					hs.respBody, hs.respFull = capBuf, capFull
+					if res.Err != nil {
+						hs.err = res.Err
+					}
+				}
+				if p.OnPumpDone != nil {
+					p.OnPumpDone(res)
+				}
+				return
+			}
+			// 窗口内失败：客户端零字节。归还连接后交决策器。
+			_ = resp.Body.Close()
+			if rc != nil && wfail.kind != windowAbort {
+				f := retry.FactsFromResponse(0, nil, nil, time.Now())
+				if wfail.kind == windowStreamError {
+					// 流内 error 的精确分类归 b 段（protocol StreamErrorClass 映射）；
+					// a 段占位 Transient——仅注入测试路径生效（生产 nil 工厂不会走到）。
+					f = retry.Facts{Class: anthropic.ClassTransient}
+				}
+				if d := rc.Decide(f); d.Retry && rc.Wait(r.Context(), d.Wait) {
+					continue
+				}
+			}
+			if wfail.kind == windowStreamError {
+				// 耗尽/不可重试：透传上游的 error 流原文（含 error 事件字节）——如实不伪造。
+				copyResponseHeader(w, resp, 1, true)
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(wfail.preamble)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				if hs != nil {
+					hs.status = resp.StatusCode
+					hs.ct = resp.Header.Get("Content-Type")
+					hs.upstreamRequestID = resp.Header.Get("Request-Id")
+					hs.respBytes = int64(len(wfail.preamble))
+					hs.events, hs.parseErrs = res.Events, res.ParseErrs
+					hs.truncated = true // 未见 message_stop，如实标记
+					hs.firstByte, hs.facts = fb, facts
+					hs.respBody, hs.respFull = capBuf, capFull
+				}
+				return
+			}
+			// 传输失败 / 前导超限：客户端零字节 → 网关形状错误（C10）。
+			if hs != nil {
+				hs.err = wfail.err
+			}
+			if wfail.kind == windowAbort {
+				writeGatewayError(w, http.StatusBadGateway, "api_error",
+					fmt.Sprintf("上游前导超过 %d 字节缓冲上限", p.preambleLimit()), false)
+				return
+			}
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游连接失败：%v", wfail.err), true)
+			return
 		}
-		return
-	}
-	// 非流式：限长缓冲后转发。缓冲阶段头未发出，失败仍可给网关形状的错误。
-	n, body, err := p.copyBuffered(w, resp)
-	if hs != nil {
-		hs.respBytes = n
-		hs.observeBody(body) // 体已写给客户端，解析在交付之后
-	}
-	if err != nil {
-		if hs != nil && !errors.Is(err, errClientWriteFailed) {
-			// 非流式写客户端失败不进 Err（审查 minor-2）：头已发出，客户端视角是断流，
-			// 静默收尾与响应行为一致；「写客户端失败」的 Err 语义由流式路径的
-			// res.Err 承担——两侧语义不对称是有意的，注释即契约。
-			hs.err = err
+
+		// 非流式：整响应缓冲（此刻头未写——天然窗口）→ 分类决策 → 交付。
+		body, rerr := p.readNonStream(resp)
+		_ = resp.Body.Close()
+		if rerr != nil && !errors.Is(rerr, errNonStreamTooLarge) {
+			// 读失败：同传输失败，可重试。
+			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now())) {
+				continue
+			}
+			if hs != nil {
+				hs.err = rerr
+			}
+			writeGatewayError(w, http.StatusBadGateway, "api_error",
+				fmt.Sprintf("上游响应读取失败：%v", rerr), true)
+			return
 		}
-		switch {
-		case errors.Is(err, errNonStreamTooLarge):
+		if rerr != nil { // errNonStreamTooLarge：中止（现状语义，不可重试）
+			if hs != nil {
+				hs.err = rerr
+			}
 			writeGatewayError(w, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("上游响应超过 %d 字节缓冲上限", p.nonStreamLimit()), false)
-		case errors.Is(err, errClientWriteFailed):
-			// 头已发出：与泵同语义，静默收尾——绝不再往已坏的响应上追加错误体（审查 minor-2）
-		default:
-			writeGatewayError(w, http.StatusBadGateway, "api_error",
-				fmt.Sprintf("上游响应读取失败：%v", err), true)
+			return
 		}
+		if resp.StatusCode >= 400 && rc != nil {
+			d := rc.Decide(retry.FactsFromResponse(resp.StatusCode, resp.Header, body, time.Now()))
+			if d.Retry && rc.Wait(r.Context(), d.Wait) {
+				continue
+			}
+		}
+		// 交付：成功 / 耗尽 / 不可重试——原样（C7 在耗尽分支同样成立）。
+		n, werr := deliverBuffered(w, resp, body)
+		if hs != nil {
+			hs.status = resp.StatusCode
+			hs.ct = resp.Header.Get("Content-Type")
+			hs.upstreamRequestID = resp.Header.Get("Request-Id")
+			hs.respBytes = n
+			hs.firstByte, hs.respBody, hs.respFull = fb, capBuf, capFull
+			hs.observeBody(body) // 体已交付客户端，元事实解析在交付之后（旁路）
+		}
+		_ = werr // 非流式写客户端失败不进 Err（审查 minor-2）：头已发出，客户端视角是断流
+		return
 	}
 }
 
-// streamTap 返回喂给泵的事件回调。零 hook（hs == nil）时就是 Proxy.OnStreamEvent 本身
-// ——零包装口径不变（T1.7b）。hook 路径下包一层按请求的采集：先调原 tap（保持既有
-// tap 的时序语义——两者都在泵「写 + Flush 给客户端」之后的同一旁路上，不推迟字节），
-// 再把事件交给元事实采集。hs.facts 只在请求 goroutine 的泵里读写，无需同步。
-func (p *Proxy) streamTap(hs *hookState) func(sse.Event) {
+// retryWindow 统一「决策 + 等待」：返回是否应当重试（决策要重试且等待未被取消）。
+func retryWindow(rc RetryController, ctx context.Context, f retry.Facts) bool {
+	if rc == nil {
+		return false
+	}
+	d := rc.Decide(f)
+	return d.Retry && rc.Wait(ctx, d.Wait)
+}
+
+// tapFor 返回喂给泵的事件回调。零 hook（hs == nil）时就是 Proxy.OnStreamEvent 本身
+// ——零包装口径不变（T1.7b）。hook 路径下包一层按 attempt 的采集：先调原 tap（保持
+// 既有 tap 的时序语义——两者都在泵「写 + Flush 给客户端」之后的同一旁路上，不推迟
+// 字节），再把事件交给本 attempt 的元事实采集；交付时才回填 hs.facts（T3.2a：失败
+// attempt 的事件不污染最终事实）。
+func (p *Proxy) tapFor(hs *hookState, facts *anthropic.ResponseFacts) func(sse.Event) {
 	orig := p.OnStreamEvent
 	if hs == nil {
 		return orig
@@ -267,7 +388,7 @@ func (p *Proxy) streamTap(hs *hookState) func(sse.Event) {
 		if orig != nil {
 			orig(ev)
 		}
-		hs.facts.ObserveStream(ev)
+		facts.ObserveStream(ev)
 	}
 }
 
@@ -368,23 +489,27 @@ func (p *Proxy) nonStreamLimit() int64 {
 
 // errClientWriteFailed 标记「响应头已发出后的写客户端失败」：ServeHTTP 据此
 // 静默收尾（与 pumpStream 同语义），不再写网关错误体（审查 minor-2）。
-var errClientWriteFailed = errors.New("gateway: 写客户端失败（头已发出）")
 
 // copyBuffered 是非流式响应的路径：限长缓冲后转发（设计 §6.1）。
-// 返回写给客户端的字节数（T1.7b：RequestInfo.RespBytes 的来源）与缓冲的体
-// （T2.4a：hook 路径据此解析元事实；读取失败或超限时为 nil）。
-func (p *Proxy) copyBuffered(w http.ResponseWriter, resp *http.Response) (int64, []byte, error) {
+// readNonStream 把非流式响应体限长读入。此刻头未写出——缓冲阶段天然是重试窗口
+// （T3.2a：读到一半失败同传输失败处理）。读取失败或超限时返回 error，头未写。
+func (p *Proxy) readNonStream(resp *http.Response) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, p.nonStreamLimit()+1))
 	if err != nil {
-		return 0, nil, fmt.Errorf("gateway: 读取上游响应: %w", err)
+		return nil, fmt.Errorf("gateway: 读取上游响应: %w", err)
 	}
 	if int64(len(body)) > p.nonStreamLimit() {
-		return 0, nil, errNonStreamTooLarge
+		return nil, errNonStreamTooLarge
 	}
+	return body, nil
+}
+
+// deliverBuffered 把已缓冲的非流式响应原样交付（头透传 + 状态码 + 体）。
+func deliverBuffered(w http.ResponseWriter, resp *http.Response, body []byte) (int64, error) {
 	copyResponseHeader(w, resp, 1, false) // 非流式有定长，Content-Length 原样保留
 	w.WriteHeader(resp.StatusCode)
 	n, err := w.Write(body)
-	return int64(n), body, err
+	return int64(n), err
 }
 
 // attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，

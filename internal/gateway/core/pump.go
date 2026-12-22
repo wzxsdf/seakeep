@@ -42,10 +42,14 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
+	return pumpLoop(w, resp.Body, writeTimeout, sse.NewDecoder(), PumpResult{}, false, onEvent)
+}
+
+// pumpLoop 是泵送主循环（pumpStream 与窗口出口 pumpWindowedExit 共用）：原始字节
+// 逐块写 + 立即 Flush，同一份字节喂解析器产生事件回调；sawStop 由调用方带入
+// （窗口出口可能已在缓冲期见到 stop——无内容完整流不算截断）。
+func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration, dec *sse.Decoder, res PumpResult, sawStop bool, onEvent func(sse.Event)) PumpResult {
 	rc := http.NewResponseController(w)
-	dec := sse.NewDecoder()
-	var res PumpResult
-	sawStop := false
 	handle := func(evs []sse.Event, ferr error) {
 		if ferr != nil {
 			res.ParseErrs++ // 解析失败不影响转发——发往客户端的始终是原始字节
@@ -83,7 +87,7 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 		return err
 	}
 	for {
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			res.Bytes += int64(n)
@@ -113,6 +117,146 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 func isMessageStop(ev sse.Event) bool {
 	se, err := anthropic.NormalizeEvent(ev)
 	return err == nil && se.Kind == anthropic.StreamMessageStop
+}
+
+// ---- T3.2a：前导缓冲与安全窗口（ADR-0004）----
+// pumpStream 保持 v0.1 契约（调用方先写头）——T1.5 既有测试零改动；窗口语义由
+// pumpWindowed 承载：前导原始字节进有界缓冲、绝不写给客户端，窗口出口（首个内容
+// 证据或 message_stop）才写头并放行；窗口内失败以 windowFailure 交 attempt 循环决策。
+// 主循环抽为 pumpLoop 供两处共用——前导解码器状态天然续流，事件/字节都不重复。
+
+// windowFailKind 区分窗口内失败源——决策与交付方式都取决于它。
+type windowFailKind uint8
+
+const (
+	windowTransport   windowFailKind = iota + 1 // 前导内 EOF/读错误——可重试，耗尽给网关错误
+	windowStreamError                           // 前导内流内 error 事件——可重试，耗尽透传原文
+	windowAbort                                 // 前导超限——中止，不可重试
+)
+
+// windowFailure 描述一次未交付的窗口失败；preamble 是已缓冲的原始字节
+// （流内 error 透传时原样写给客户端）。
+type windowFailure struct {
+	kind     windowFailKind
+	preamble []byte
+	err      error
+}
+
+// errPreambleTooLarge 表示前导缓冲超过上限（网关自身的错误，转 502）。
+var errPreambleTooLarge = errors.New("gateway: 前导缓冲超过上限")
+
+// isPreambleKind 判定「仍属前导」的事件类别：message_start、ping、message_delta
+// （空消息流的 delta 可先于任何内容块）。白名单之外的类别——content_block_*、
+// 以及协议不认识的未识别/畸形事件——一律按内容证据处理：窗口出口，字节照常透传。
+// 理由有二：合法流的第一个内容事件是 content_block_start（delta/stop 先到属畸形
+// 但同样证明内容已开始）；协议外事件不认识就放行——缓冲语义下宁可早出口（多
+// 透传）也不吞内容，v0.1 对任意 SSE 原样转发的语义在窗口下保持。
+func isPreambleKind(k anthropic.StreamKind) bool {
+	switch k {
+	case anthropic.StreamMessageStart, anthropic.StreamPing, anthropic.StreamMessageDelta:
+		return true
+	}
+	return false
+}
+
+// pumpWindowed 带安全窗口的流式泵：Preamble（缓冲）→ 窗口出口（写头 + 放行）→
+// pumpLoop 继续 Streaming → Done/Truncated（v0.1 语义不变）。未见内容证据而
+// EOF/读错误/流内 error/前导超限 → 返回 (false, 已解析统计, 失败描述)，此刻客户端
+// 零字节、头未写出。onEvent 照常收到前导期事件（遥测旁路不缺席，且只此一次）。
+func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64) (bool, PumpResult, *windowFailure) {
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultWriteTimeout
+	}
+	dec := sse.NewDecoder()
+	var res PumpResult
+	var buf []byte
+	sawStop := false
+	scratch := make([]byte, 32*1024)
+	fail := func(kind windowFailKind, err error) (bool, PumpResult, *windowFailure) {
+		return false, res, &windowFailure{kind: kind, preamble: buf, err: err}
+	}
+	for {
+		n, rerr := resp.Body.Read(scratch)
+		if n > 0 {
+			chunk := scratch[:n]
+			if int64(len(buf))+int64(len(chunk)) > preambleLimit {
+				return fail(windowAbort, errPreambleTooLarge)
+			}
+			buf = append(buf, chunk...)
+			evs, ferr := dec.Feed(chunk)
+			if ferr != nil {
+				res.ParseErrs++ // 解析失败不影响缓冲——原始字节在窗口出口原样放行
+			}
+			res.Events += len(evs)
+			// 出口扫描扫完整批：单次 Read 常把多帧凑在一块，content_block_start 与
+			// message_stop 可能同批——提前 break 会丢掉同批的 stop，完整流被误标截断。
+			exit := false
+			for _, ev := range evs {
+				if onEvent != nil {
+					onEvent(ev) // 前导期事件也进遥测旁路（tap 只此一次，无重放）
+				}
+				se, nerr := anthropic.NormalizeEvent(ev)
+				if nerr != nil {
+					// 未识别/畸形事件按内容证据处理（见 isPreambleKind）：出口。
+					exit = true // 继续扫完本批（stop 可能同批）
+					continue
+				}
+				if se.Kind == anthropic.StreamError && !exit {
+					// 仍在窗口内的 error 事件：失败但可透传（原文在 buf）。
+					// exit 之后的 error 属内容阶段，字节照常透传（v0.1 语义）。
+					return fail(windowStreamError, errors.New("gateway: 前导内收到流内 error 事件"))
+				}
+				if se.Kind == anthropic.StreamMessageStop {
+					sawStop = true // 无内容完整流：成功出口
+					exit = true
+					continue
+				}
+				if isPreambleKind(se.Kind) {
+					continue // 前导帧（message_start/ping/message_delta），继续缓冲
+				}
+				// 其余类别（content_block_* 与未来新增）：内容证据，出口。
+				exit = true
+			}
+			if exit {
+				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return fail(windowTransport, errors.New("gateway: 上游在前导内结束（未见内容与 message_stop）"))
+			}
+			return fail(windowTransport, fmt.Errorf("gateway: 读上游失败: %w", rerr))
+		}
+	}
+}
+
+// pumpWindowedExit 是窗口出口：写头（透传 + 剥 Content-Length）+ 放行前导原文 +
+// 交 pumpLoop 继续（前导解码器原样续流——事件与字节都不重复）。出口写客户端失败时
+// 头已发出无法重试，按泵语义记 res.Err 如实收尾。
+func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event)) (bool, PumpResult, *windowFailure) {
+	rc := http.NewResponseController(w)
+	copyResponseHeader(w, resp, 1, true)
+	w.WriteHeader(resp.StatusCode)
+	var werr error
+	_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if len(buf) > 0 {
+		if _, werr = w.Write(buf); werr == nil {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+				if fe, ok := fl.(interface{ FlushError() error }); ok {
+					werr = fe.FlushError()
+				}
+			}
+		}
+	}
+	_ = rc.SetWriteDeadline(time.Time{})
+	res.Bytes += int64(len(buf))
+	if werr != nil {
+		res.Err = fmt.Errorf("gateway: 写客户端失败: %w", werr)
+		return true, res, nil // 头已发出：无法重试，按泵写失败语义如实收尾
+	}
+	out := pumpLoop(w, resp.Body, writeTimeout, dec, res, sawStop, onEvent)
+	return true, out, nil
 }
 
 // isEventStream 判断响应是否 SSE。C14 的 Bedrock 二进制流不是该类型，
