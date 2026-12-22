@@ -49,16 +49,6 @@ func (o *observRetrier) Wait(_ context.Context, d time.Duration) bool {
 	return true
 }
 
-func (o *observRetrier) waitedTotal() time.Duration {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	var total time.Duration
-	for _, d := range o.waits {
-		total += d
-	}
-	return total
-}
-
 // 验收 3（core 侧）：窗口内重试后，RequestInfo.Attempts = 2、RetryWaitMS = 决策等待之和；
 // 响应头带 x-seakeep-attempts（诊断头，口径 5）。
 func TestRequestInfoAttemptsAndRetryWait(t *testing.T) {
