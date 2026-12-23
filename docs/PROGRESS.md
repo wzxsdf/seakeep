@@ -9,10 +9,9 @@
 >
 > 最后更新：2026-12-23（**T3.2 ✅ 整体 done——a [PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c` +
 > b [PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`，双段审查 Approve；验收 4（真实 Claude Code
-> 前导期断连无感知）由人执行挂账**；**下一棒 T3.3 四段超时与保活——任务包待起草，代笔待批准**；
-> **T3.3 四段超时与保活——任务包已起草（代笔），待人批准**（[T3.3.md](tasks/T3.3.md)：六项口径 +
-> 拆段建议 a/b；ttft 落点=T3.2 前导循环零新机制）；windows TTFT 修复 A/B、`TestPump` 竞态修复
-> 两案仍待拍板；E5 真实会话与 T3.2 验收 4 仍待人跑）
+> 前导期断连无感知）由人执行挂账**；**T3.3 四段超时与保活获批（按照建议执行）→ a 段实现开工**
+> （[T3.3.md](tasks/T3.3.md)）；windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 3 次复发**，
+> 见挂账）两案仍待拍板；E5 真实会话与 T3.2 验收 4 仍待人跑）
 
 ## 一句话状态
 
@@ -55,11 +54,9 @@ serve 默认启用重试（4/120s + flag）、等待走注入时钟（Clock.Afte
 （protocol StreamErrorClass，unknown→Fatal）、观测三件套（attempts 累加 + retry_wait 直方图 +
 诊断头 attempts:2/ttft 含重试等待）。**核查漏项如实结清：x-seakeep-attempts v0.1 已有（恒 1），
 b 段传真实值 + 补 ttft 头。T3.2 全段就绪；验收 4（真实 Claude Code 前导期断连无感知）由人执行挂账。**
-**M3 下一棒：T3.3 四段超时与保活任务包已起草（2026-12-23 代笔，待人批准）**
-（[T3.3.md](tasks/T3.3.md)：connect/ttft/stream_idle/max_duration 四段可配 + stalled 观测位 +
-保活补发 ping + C11 配置校验与 `TestContract_C11`；六项口径各带建议值（ttft 落点=T3.2 前导循环 /
-watchdog+cancel 机制 / Stalled 新标志 / keepalive_gap=100s 且生成字节不进 tap / 装配期校验 /
-五 flag 面）；拆段建议 a/b）。
+**T3.3 获批（2026-12-23 人拍板「按照建议执行」：六项口径全按建议值 + 拆段 a/b 先行）——a 段实现中**
+（[T3.3.md](tasks/T3.3.md)：a 段 = 四段配置 + 装配期校验（C11）+ watchdog/cancel 机制 + ttft 进窗口 +
+Stalled 观测位 + `TestContract_C11`；b 段 = 保活补发 ping + mock 慢流三观察点冒烟）。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
@@ -74,7 +71,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) 小 PR 留人定。
 
-### 启动指令（当前任务：M3 T3.3 四段超时与保活——任务包待起草，代笔待批准）
+### 启动指令（当前任务：M3 T3.3 四段超时与保活——已批准（按照建议执行），a 段实现中）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -86,14 +83,13 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 6. docs/01-设计构想.md 的 §6.3（四段表）与 §3 C11（看门狗契约）；docs/tasks/T3.2.md（窗口与
    attempt 循环——ttft 落点）；docs/contract-coverage.md（C11 待实现行）
 
-当前状态：T3.2 已落账（`6b61d3c` + `7105db8`，验收 4 由人执行挂账）；T3.3 任务包已起草
-（六项口径 + 拆段建议 a/b），待人批准。本次按情形做：
-（a）人对口径/拆段有修订或疑问 → 按人的拍板更新任务包（状态 drafted → approved），呈报最终 ≤15 行
-      计划，等确认后开工；批准前不写任何代码。
-（b）人已批准（或上一会话已改 approved）→ 按包内 ≤15 行计划开工（拆段拍板决定 a 先行或整体）：
-      分支 t/T3.3-timeouts；先红后绿（红提交独立）；实现 diff ≤ 800 行/段；不改既有测试（必须改时
-      停下说明并获 §8.3 批准）；**真实二进制冒烟固定节是 PR 固定交付物（b 段 mock 慢流三观察点
-      真实形态）**；数字当场取数；终树 make check 后开 PR。
+当前状态：T3.2 已落账（`6b61d3c` + `7105db8`，验收 4 由人执行挂账）；T3.3 已批准（六项口径
+按建议值，2026-12-23），a 段实现中。本次按情形做：
+（a）T3.3 的 PR 已开出 → 审查（下方「审查与对抗」）；合并只由人完成。
+（b）T3.3a 未完成 → 按任务包内 ≤15 行计划续做：分支 t/T3.3-timeouts；先红后绿（红提交独立）；
+      实现 diff ≤ 800 行/段；不改既有测试（必须改时停下说明并获 §8.3 批准）；**真实二进制冒烟
+      固定节是 PR 固定交付物（b 段 mock 慢流三观察点真实形态）**；数字当场取数；
+      终树 make check 后开 PR。
 （c）人已跑完 T3.2 验收 4 或 T3.3 相关真实会话（会给结果）→ 如实记录进对应任务包证据节
       （docs 提交直接上 main）。
 （d）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.3 包内）。
@@ -187,14 +183,14 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
   **A（推荐）**：`Event` 增 `HasFirstByte bool`（core 在 n>0 时恒置位，哪怕量到 0），metrics 守卫改 bool——
   语义上不再把「量到 0」与「无体」混同；现有测试零改动即可在粗时钟 runner 上转绿。
   **B**：测试断言放宽（不推荐——把生产缺陷藏进测试容忍度）。
-- **CI macos runner 窗口性故障（2026-12-21 15:38Z–17:42Z，已收尾）**：macos 作业连续 8 次 cancelled（恰 15 分钟零步骤——基建签名，gotchas 有完整事实链与处置口径）；同期 ubuntu/windows/cross-build 三门在每个提交上都绿。→ ✅ **已收尾**：窗口 17:43Z 恢复后两笔补跑均绿（合并提交 `dc8aa1c`、落账提交 `a3b2464` 各自四门全绿）；重试纪律留档——连续重试 2 次仍取消就停下记录事实链，等窗口恢复再补，不空转消耗 runners。尾注（2026-12-22）：`748745f` 自身的 run 随后也以 15m4s failure 收尾（同一窗口签名，第 9 次）——其内容（纯 docs）已被 `a2bc543` 的绿树完整覆盖，不再补跑空耗 runners。**2026-12-22 复发**：落账提交 `7afc3cf` 的 macos 又以 15m2s 零步骤取消（同窗 `cc9a276` 的 macos 13:40–13:43 实跑绿——非窗口整体坏死，抖动性饥饿）；已按纪律发起第一次重跑（落账时仍排队；纪律：连续 2 次取消即停，等窗口恢复再补）。**2026-12-23 收口**：`7afc3cf` 补跑一次即绿；`ef963ab` 的取消被后继 `349e6a3` 绿树覆盖不补跑；[PR #28](https://github.com/wzxsdf/seakeep/pull/28) 的 macos **三连零步取消**（15:56/16:20/16:36 三窗）——审查 Approve 后**人以其余证据裁决合并**（ubuntu/windows/cross + 审查者本地六门全绿 + 变异实证；事实链见 [PR 评论](https://github.com/wzxsdf/seakeep/pull/28#issuecomment-7959592106)）。日累计 5 次零步取消，窗口性饥饿无修复动作、只记录
+- **CI macos runner 窗口性故障（2026-12-21 15:38Z–17:42Z，已收尾）**：macos 作业连续 8 次 cancelled（恰 15 分钟零步骤——基建签名，gotchas 有完整事实链与处置口径）；同期 ubuntu/windows/cross-build 三门在每个提交上都绿。→ ✅ **已收尾**：窗口 17:43Z 恢复后两笔补跑均绿（合并提交 `dc8aa1c`、落账提交 `a3b2464` 各自四门全绿）；重试纪律留档——连续重试 2 次仍取消就停下记录事实链，等窗口恢复再补，不空转消耗 runners。尾注（2026-12-22）：`748745f` 自身的 run 随后也以 15m4s failure 收尾（同一窗口签名，第 9 次）——其内容（纯 docs）已被 `a2bc543` 的绿树完整覆盖，不再补跑空耗 runners。**2026-12-22 复发**：落账提交 `7afc3cf` 的 macos 又以 15m2s 零步骤取消（同窗 `cc9a276` 的 macos 13:40–13:43 实跑绿——非窗口整体坏死，抖动性饥饿）；已按纪律发起第一次重跑（落账时仍排队；纪律：连续 2 次取消即停，等窗口恢复再补）。**2026-12-23 收口**：`7afc3cf` 补跑一次即绿；`ef963ab` 的取消被后继 `349e6a3` 绿树覆盖不补跑；[PR #28](https://github.com/wzxsdf/seakeep/pull/28) 的 macos **三连零步取消**（15:56/16:20/16:36 三窗）——审查 Approve 后**人以其余证据裁决合并**（ubuntu/windows/cross + 审查者本地六门全绿 + 变异实证；事实链见 [PR 评论](https://github.com/wzxsdf/seakeep/pull/28#issuecomment-7959592106)）。日累计 5 次零步取消，窗口性饥饿无修复动作、只记录。尾注：`aab873f`（12-23）也吃了一次零步取消（同窗 `779dd92` macos 实跑绿）
 - **T2.5a 审查 nit-2（挂账，后续迁移设计留意）**：maxBatchRows 随迁移持续收缩——v3 后 862 对默认 BatchSize 500 余量 1.7×；每加 6 列约 −137（862 → 725 → 588），与默认 500 渐近。当前无问题；届时上限护栏与默认值的间距值得一句注释
 - **`261b100` 推 main 后 CI 未等到结果（2026-12-21 落账时发现）**：T2.5 任务包代笔提交在 main 的 CI macos 作业 **cancelled**（15m4s，runner 挂起后被取消，非测试红）——推送后未等 CI 就收会话，3 小时后落账才发现；同树的合并提交 `c9b3ba5` 四门全绿复证为环境抖动。动作纪律：**推 main 后必须等到 CI 出结果再收会话**
 - **失败时错误打印两遍（T2.4b 冒烟发现；不在任何任务包内，未处理）**：根命令没设 cobra 的 `SilenceErrors`，cobra 打一行 `Error: …`，`Execute` 又打一行 `seakeep: …`——内容相同（T2.4a 冒烟的原始输出里就有，任务包那节节选漏了第二行）→ [issue #23](https://github.com/wzxsdf/seakeep/issues/23)，建议单独一个小 PR
 - **价格表 JSON 重复键静默「后者胜」（T2.4b 实现期发现；任务包「严格校验」清单没覆盖，未处理）**：`{"input":1,"input":2}` 被 `encoding/json` 取 2——现有校验防的是拼错与缺项，不是复制粘贴出重复键 → [issue #24](https://github.com/wzxsdf/seakeep/issues/24)
 - T2.3 审查 nit-2：usage/failures 的 --days 无上界（--days 100000 语义只是「since 很早」，保留期已清理，无害）——已记录，无需处理
 - **PR #20（主线杂项，非任务包；2026-12-19 合并 → `588e281`）**：C2 契约测试抗 CI 噪声——2026-12-16 macos CI 单点红（`TestContract_C2_StreamNotBuffered` 的 5 ms 绝对阈值把 runner 调度噪声误判成「网关缓冲流」，本地实测滞后 max 1.2 ms）；失败线改为从被测属性推导（一个帧间隔 + 相邻到达交错断言），不删不跳过契约测试，§8.3 已在 PR 置顶披露；时间敏感家族第 4 例已入 gotchas
-- **main 合并后 CI 单点红（2026-12-21 落账时发现；不在任何任务包内，未处理，修法留给人定）**：PR #21 的合并提交 `7ebe543` 在 ubuntu 的 `make check` 红——`TestPump_ParityWithReverseProxy`（T1.5 对拍测试）客户端读到 `unexpected EOF`；同一棵树的下一提交 `426a5e7`（只多文档）四门全绿。已复现并定到根因（临时诊断文件已删、未入库）：标准库 `httputil.ReverseProxy` 把入站请求体**流式**交给 Transport 的 writeLoop，writeLoop「读到 EOF」与「关闭请求体」之间有个微秒级窗口；上游若在窗口内应答、ReverseProxy 开始向客户端写响应头，`http.Server` 会按历史行为丢弃（关闭）未关闭的请求体，writeLoop 随即读到 `invalid Read on closed Body` 并关闭上游连接，ReverseProxy 中止客户端响应。只有上游在收到请求体后微秒级应答才撞得上——所以只在「进程内假上游 + `-race`」的测试里偶发：本地 `-race -count=400` 复现 1 次（落在 ReverseProxy 那一腿），单独高频重放那一腿在第 836 / 12916 次复现；每轮新建服务器的形态 1000 轮未复现。那一腿不经过本仓库代码；生产路径理论上同构，但真实上游不可能微秒级应答。**建议单独一个小 PR**：让对拍基准那一腿不再流式转发入站请求体（包一层先读完再交给 ReverseProxy）；改既有测试须 §8.3 披露。**2026-12-22 复发（第二次）**：PR #27 合并提交 `cc9a276` 的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `7afc3cf` 的 ubuntu 上绿（13 分钟后）——与诊断的微秒级窗口竞态一致；M3 每次合并都可能咬到，**修复拍板的紧迫性升级**
+- **main 合并后 CI 单点红（2026-12-21 落账时发现；不在任何任务包内，未处理，修法留给人定）**：PR #21 的合并提交 `7ebe543` 在 ubuntu 的 `make check` 红——`TestPump_ParityWithReverseProxy`（T1.5 对拍测试）客户端读到 `unexpected EOF`；同一棵树的下一提交 `426a5e7`（只多文档）四门全绿。已复现并定到根因（临时诊断文件已删、未入库）：标准库 `httputil.ReverseProxy` 把入站请求体**流式**交给 Transport 的 writeLoop，writeLoop「读到 EOF」与「关闭请求体」之间有个微秒级窗口；上游若在窗口内应答、ReverseProxy 开始向客户端写响应头，`http.Server` 会按历史行为丢弃（关闭）未关闭的请求体，writeLoop 随即读到 `invalid Read on closed Body` 并关闭上游连接，ReverseProxy 中止客户端响应。只有上游在收到请求体后微秒级应答才撞得上——所以只在「进程内假上游 + `-race`」的测试里偶发：本地 `-race -count=400` 复现 1 次（落在 ReverseProxy 那一腿），单独高频重放那一腿在第 836 / 12916 次复现；每轮新建服务器的形态 1000 轮未复现。那一腿不经过本仓库代码；生产路径理论上同构，但真实上游不可能微秒级应答。**建议单独一个小 PR**：让对拍基准那一腿不再流式转发入站请求体（包一层先读完再交给 ReverseProxy）；改既有测试须 §8.3 披露。**2026-12-22 复发（第二次）**：PR #27 合并提交 `cc9a276` 的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `7afc3cf` 的 ubuntu 上绿（13 分钟后）——与诊断的微秒级窗口竞态一致；M3 每次合并都可能咬到，**修复拍板的紧迫性升级**。**第 3 次复发（2026-12-23）**：`aab873f`（T3.3 草案，纯 docs）的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `779dd92` 的 ubuntu 上刚全绿——三次复发坐实「M3 每次合并都可能咬到」，本项为当前最高优先级待拍板
 - **T2.2 吞吐归因更正（2026-12-20，T2.4a 计划期探针）**：1352 行/秒的瓶颈是「多行 VALUES + 编号占位符 `?N`」的语句形态，不是 modernc 的 INSERT 本身——逐行（预编译）插入快约 45 倍（本机探针，非基准）→ **T2.4a 已重测：37.6k–48.7k 行/秒（三轮基准），T6.1 基线以任务包证据节为准**
 - **T2.4a 实现期更正（2026-12-20）**：任务包初稿判定「`TestMigrate_UpgradeToPlaceholderV2` / `TestMigrate_ReopenViaMigrateOnlyRunsNew` 不受生产 v2 影响」有误——两测试第一步都用生产清单建库，清单到 v2 后占位 v2 被按版本号跳过。教训：给「既有测试是否受影响」下结论前，把清单真的改掉跑一遍
 
