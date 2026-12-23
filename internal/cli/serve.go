@@ -50,6 +50,13 @@ type ServeOptions struct {
 	// 非法值装配期显式失败；base/cap 按 01 §6.4 定死 500ms/32s 不暴露 flag。
 	RetryAttempts int
 	RetryBudget   time.Duration
+
+	// T3.3a 口径 5/6：四段超时（零值取 01 §6.3 默认）与客户端看门狗（C11 校验基准；
+	// 默认 300s——Claude Code 字节级/事件级看门狗实测值，flag 只服务其它客户端）。
+	TTFTTimeout       time.Duration
+	StreamIdleTimeout time.Duration
+	MaxDuration       time.Duration
+	ClientWatchdog    time.Duration
 }
 
 func (o ServeOptions) listen() string {
@@ -155,6 +162,34 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, nil, fmt.Errorf("serve: upstream %q 只支持 http/https", opts.upstream())
 	}
+
+	// T3.2b / T3.3a：配置解析与校验全部前置——任何装配失败都不得留下未关闭的资源
+	//（Bus/Store 尚未创建；goleak 门实证过这条纪律）。
+	retryAttempts := opts.RetryAttempts
+	if retryAttempts <= 0 {
+		retryAttempts = retry.DefaultMaxAttempts
+	}
+	retryBudget := opts.RetryBudget
+	if retryBudget <= 0 {
+		retryBudget = retry.DefaultTotalBudget
+	}
+	if _, err := newRetryController(retryAttempts, retryBudget, serveClock{}); err != nil {
+		return nil, nil, fmt.Errorf("serve: 重试配置非法: %w", err)
+	}
+	// C11（口径 5）：网关空闲阈值必须短于客户端看门狗——否则客户端先断开、
+	// 网关的超时与重试白做。
+	timeouts := core.Timeouts{
+		TTFT:        opts.TTFTTimeout,
+		StreamIdle:  opts.StreamIdleTimeout,
+		MaxDuration: opts.MaxDuration,
+	}
+	watchdog := opts.ClientWatchdog
+	if watchdog <= 0 {
+		watchdog = defaultClientWatchdog
+	}
+	if err := timeouts.Validate(watchdog); err != nil {
+		return nil, nil, fmt.Errorf("serve: %w", err)
+	}
 	level, err := parseLogLevel(opts.LogLevel)
 	if err != nil {
 		return nil, nil, err
@@ -193,19 +228,7 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 
 	proxy := core.NewProxy(u)
 
-	// T3.2b 口径 6：默认启用重试（4/120s）；配置装配期校验，每请求构造自己的 Policy
-	//（retry.Policy 是单请求对象）。
-	retryAttempts := opts.RetryAttempts
-	if retryAttempts <= 0 {
-		retryAttempts = retry.DefaultMaxAttempts
-	}
-	retryBudget := opts.RetryBudget
-	if retryBudget <= 0 {
-		retryBudget = retry.DefaultTotalBudget
-	}
-	if _, err := newRetryController(retryAttempts, retryBudget, serveClock{}); err != nil {
-		return nil, nil, fmt.Errorf("serve: 重试配置非法: %w", err)
-	}
+	proxy.Timeouts = timeouts
 	proxy.RetryFactory = func() core.RetryController {
 		rc, err := newRetryController(retryAttempts, retryBudget, serveClock{})
 		if err != nil {
@@ -458,6 +481,10 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.DataDir, "data-dir", "", "SQLite 数据目录（缺省不落库；元数据入库，正文永不入）")
 	cmd.Flags().IntVar(&opts.RetryAttempts, "retry-attempts", 0, "窗口内重试的总尝试数上限（0 = 默认 4；T3.2b）")
 	cmd.Flags().DurationVar(&opts.RetryBudget, "retry-budget", 0, "重试总时长预算（0 = 默认 120s；T3.2b）")
+	cmd.Flags().DurationVar(&opts.TTFTTimeout, "ttft-timeout", 0, "上游首事件超时（0 = 默认 120s；T3.3a）")
+	cmd.Flags().DurationVar(&opts.StreamIdleTimeout, "stream-idle-timeout", 0, "流内两事件最大间隔（0 = 默认 150s；T3.3a）")
+	cmd.Flags().DurationVar(&opts.MaxDuration, "max-duration", 0, "单 attempt 总时长兜底（0 = 默认 30m；T3.3a）")
+	cmd.Flags().DurationVar(&opts.ClientWatchdog, "client-watchdog", 0, "客户端看门狗（C11 校验基准，0 = 默认 300s）")
 	return cmd
 }
 

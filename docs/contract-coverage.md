@@ -16,7 +16,7 @@
 | C8 | `system` 数组与各处 `cache_control` 标记原样保留（不合并、不重排） | `TestContract_C8_SystemArrayAndCacheControl` | ✅ v0.1 |
 | C9 | 默认不改写请求体（哪怕「为了检查」） | `TestContract_C9_RequestBodyUntouched` | ✅ v0.1 |
 | C10 | 网关自身错误必须是 Anthropic 形状 JSON，绝不能是 HTML | `TestContract_C10_GatewayErrorShape` | ✅ v0.1（网关自身 413/400/502；T4.6 补 check 子命令形态） |
-| C11 | 网关超时必须短于客户端看门狗（字节级/事件级） | 待实现 | 计划（T3.3/T4.6） |
+| C11 | 网关超时必须短于客户端看门狗（字节级/事件级） | `TestContract_C11_TimeoutsBelowClientWatchdog` | ✅ T3.3a（装配期校验：stream_idle >= 看门狗拒绝；serve flag 可调基准） |
 | C12 | 读取身份与提示头（`x-claude-code-session-id`、`x-client-request-id`、`traceparent` 等） | `TestContract_C12_IdentityHeadersForwarded` | ✅ v0.1（v0.1 不消费但绝不剥除） |
 | C13 | `metadata.user_id` 是 JSON 字符串，不得拒绝（可能含 `fallback_check`） | `TestContract_C13_MetadataUserIDNeverRejected` | ✅ v0.1 |
 | C14 | `application/vnd.amazon.eventstream`（Bedrock）不解析、原样透传 | `TestContract_C14_BedrockEventstreamPassthrough` | ✅ v0.1 |

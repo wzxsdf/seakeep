@@ -19,12 +19,14 @@ func TestServeTimeoutFlags(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ParseFlags: %v（T3.3 应新增四个超时 flag）", err)
 	}
-	for flag, want := range map[string]string{
-		"ttft-timeout": "60s", "stream-idle-timeout": "90s",
-		"max-duration": "10m", "client-watchdog": "240s",
+	// DurationVar 的 Value.String() 会规范化（60s → 1m0s）——按解析后的时长断言。
+	for flag, want := range map[string]time.Duration{
+		"ttft-timeout": 60 * time.Second, "stream-idle-timeout": 90 * time.Second,
+		"max-duration": 10 * time.Minute, "client-watchdog": 240 * time.Second,
 	} {
-		if got := cmd.Flags().Lookup(flag).Value.String(); got != want {
-			t.Fatalf("--%s 解析 = %q, want %q", flag, got, want)
+		got, err := cmd.Flags().GetDuration(flag)
+		if err != nil || got != want {
+			t.Fatalf("--%s 解析 = %v (err=%v), want %v", flag, got, err, want)
 		}
 	}
 }
@@ -56,5 +58,5 @@ func TestServeTimeoutDefaultsAssemble(t *testing.T) {
 		t.Fatalf("默认超时组合应装配成功: %v", err)
 	}
 	_ = h
-	_ = closer
+	defer func() { _ = closer.Close() }() // 不关会被 goleak 门抓（Bus goroutine 泄漏）
 }

@@ -42,7 +42,10 @@ func (o *observRetrier) Decide(f retry.Facts) retry.Decision {
 	return d
 }
 
-func (o *observRetrier) Wait(_ context.Context, d time.Duration) bool {
+func (o *observRetrier) Wait(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false // 与生产 retryController.Wait 同语义：客户端已断开即放弃重试
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.waits = append(o.waits, d)

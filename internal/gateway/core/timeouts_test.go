@@ -66,6 +66,9 @@ func newTestGuard(t *testing.T, clk *testutil.FakeClock, mut func(*Timeouts)) (*
 	}
 	g, _, cancel := newAttemptGuard(context.Background(), ts, clk)
 	t.Cleanup(cancel)
+	// 注册同步：看门狗 goroutine 的 hard+当前线两个定时器都挂上之后才允许 Advance
+	//（否则推进跑在注册之前，属测试自身的竞态——T3.2b PendingTimers 同款教训）。
+	spinUntil(t, func() bool { return clk.PendingTimers() == 2 }, "看门狗注册")
 	return g, nil, cancel
 }
 
@@ -115,7 +118,7 @@ func TestGuardIdleResetExtends(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		clk.Advance(100 * time.Second)
 		g.Reset()
-		spinUntil(t, func() bool { return g.consumedResets() == i+1 }, "Reset 被消费")
+		spinUntil(t, func() bool { return g.consumedResets() == int32(i)+1 }, "Reset 被消费")
 		if g.Reason() != guardNone {
 			t.Fatalf("第 %d 次 Reset 后不应触发: %v", i, g.Reason())
 		}
@@ -128,10 +131,13 @@ func TestGuardMaxDurationCaps(t *testing.T) {
 	g, _, _ := newTestGuard(t, clk, nil)
 	g.MarkFirstEvent()
 	spinUntil(t, func() bool { return g.consumedSwitches() == 1 }, "相位切换被消费")
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 20 && g.Reason() == guardNone; i++ {
 		clk.Advance(100 * time.Second)
+		if g.Reason() != guardNone {
+			break // max 兜底已触发，看门狗退出——不再喂 Reset
+		}
 		g.Reset()
-		spinUntil(t, func() bool { return g.consumedResets() == i+1 }, "Reset 被消费")
+		spinUntil(t, func() bool { return g.consumedResets() == int32(i)+1 || g.Reason() != guardNone }, "Reset 被消费")
 	}
 	spinUntil(t, func() bool { return g.Reason() == guardMax }, "max 兜底触发")
 }

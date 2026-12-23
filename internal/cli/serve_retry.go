@@ -12,6 +12,10 @@ import (
 // core.RetryController 的生产实现：决策委托 retry.Policy（每请求一个，装配期校验配置），
 // 等待走注入时钟——真实时钟即 time.After 语义，测试可注入 testutil.FakeClock。
 
+// defaultClientWatchdog 是 C11 校验基准的默认值：Claude Code 经自定义 base URL 的
+// 字节级/事件级看门狗实测 300s（docs/facts.md / 01 §3 C11）。flag 只服务其它客户端。
+const defaultClientWatchdog = 300 * time.Second
+
 // serveClock 生产时钟：Now 与 After 都来自标准库（testutil 只提供假实现的边界不变）。
 type serveClock struct{}
 

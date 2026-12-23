@@ -60,22 +60,39 @@ func TestTTFTTimeoutRetriedInvisibly(t *testing.T) {
 	done := make(chan struct{})
 	var status int
 	var body []byte
+	var postErr error
 	go func() {
 		defer close(done)
-		status, body = windowPost(t, ts.URL)
+		// goroutine 内不得 t.Fatalf（Goexit 会让 <-done 永闭）——错误带回主 goroutine 断言。
+		client := &http.Client{Timeout: 20 * time.Second}
+		resp, err := client.Post(ts.URL+"/v1/messages?beta=true", "application/json", strings.NewReader(matrixBody))
+		if err != nil {
+			postErr = err
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		status = resp.StatusCode
+		body, _ = io.ReadAll(resp.Body)
 	}()
 
-	// 推进到 ttft(120s) 触发、attempt 2 开始为止；之后不再推进（attempt 2 实时交付，
-	// idle 150s / max 30m 的假时钟永不到点）。
-	for calls.Load() < 2 {
-		clk.Advance(60 * time.Second)
-		select {
-		case <-done:
-			t.Fatal("单 attempt 即完成（ttft 未生效）")
-		default:
-		}
+	// 双同步点：① 看门狗注册（hard+ttft 挂上）；② attempt 1 已在上游静默挂住
+	//（calls==1）。缺②时推进可能跑在 dial 完成前——attempt 1 被取消于拨号途中、
+	// 重试反而吃到 n==1 静默剧本，整个序列失去确定性（本次挂死的根因）。
+	spinUntil(t, func() bool { return clk.PendingTimers() == 2 }, "attempt1 看门狗注册")
+	spinUntil(t, func() bool { return calls.Load() == 1 }, "attempt1 已在上游静默挂住")
+	// 定数推进：恰好 2×60s 触发 ttft，然后完全停手——attempt 2 实时交付。
+	clk.Advance(60 * time.Second)
+	clk.Advance(60 * time.Second)
+	t.Logf("probe: after advances calls=%d pendingTimers=%d", calls.Load(), clk.PendingTimers())
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Logf("probe: 3s 后仍未完成 calls=%d pending=%d", calls.Load(), clk.PendingTimers())
 	}
 	<-done
+	if postErr != nil {
+		t.Fatalf("请求失败: %v", postErr)
+	}
 	if status != 200 || !bytes.Equal(body, bytes.Join(winFull, nil)) {
 		t.Fatalf("ttft 重试交付异常: status=%d len=%d", status, len(body))
 	}
@@ -130,11 +147,27 @@ func TestIdleTimeoutMarksStalled(t *testing.T) {
 	}
 	<-started // 前导三帧已写、上游静默挂住
 
+	// 注册同步：此刻挂起的应为 hard + 首事件前的 ttft（已因首事件被替换、再未触发）+
+	// 首事件后的 idle = 3 个；挂上后才推进。
+	spinUntil(t, func() bool { return clk.PendingTimers() == 3 }, "idle 定时器注册")
 	// 单次推进 150s：流式期 idle 定时器（首事件后注册）恰好在本次越过——只推进一次，
 	// 不给「推进叠加越过读间间隔」留机会。
 	clk.Advance(150 * time.Second)
+	t.Logf("probe: after advance pending=%d", clk.PendingTimers())
 	rest, _ := io.ReadAll(resp.Body)
 	_ = rest
+	for i := 0; i < 300; i++ {
+		if _, ok := info.Load().(RequestInfo); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ri, ok := info.Load().(RequestInfo); ok {
+		t.Logf("probe: stalled=%v trunc=%v err=%v attempts=%d pendingAfter=%d",
+			ri.Stalled, ri.Truncated, ri.Err, ri.Attempts, clk.PendingTimers())
+	} else {
+		t.Log("probe: 请求未收尾（info 未回填）")
+	}
 
 	ri := info.Load().(RequestInfo)
 	if !ri.Stalled {

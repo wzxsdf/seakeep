@@ -29,6 +29,7 @@ type PumpResult struct {
 	Events    int   // sse 解析出的完整事件数
 	ParseErrs int   // sse 解析失败次数（转发不中断——字节保真优先，问题留给遥测）
 	Truncated bool  // 上游结束时未见 message_stop（C3 异常形态；日志在 T2.1 接线）
+	Stalled   bool  // T3.3a：网关主动中止（stream_idle/max_duration 超时）且未见 message_stop——与 Truncated 的分界：EOF = truncated，网关超时 = stalled
 	Err       error // 非零 = 泵送非正常收尾（上游读错误或写客户端失败）。响应头已发出，状态码无法再改
 }
 
@@ -42,13 +43,14 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
-	return pumpLoop(w, resp.Body, writeTimeout, sse.NewDecoder(), PumpResult{}, false, onEvent)
+	return pumpLoop(w, resp.Body, writeTimeout, sse.NewDecoder(), PumpResult{}, false, onEvent, nil)
 }
 
 // pumpLoop 是泵送主循环（pumpStream 与窗口出口 pumpWindowedExit 共用）：原始字节
 // 逐块写 + 立即 Flush，同一份字节喂解析器产生事件回调；sawStop 由调用方带入
-// （窗口出口可能已在缓冲期见到 stop——无内容完整流不算截断）。
-func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration, dec *sse.Decoder, res PumpResult, sawStop bool, onEvent func(sse.Event)) PumpResult {
+// （窗口出口可能已在缓冲期见到 stop——无内容完整流不算截断）。guard 非 nil 时
+// 每次成功 Read 重置 idle 期限、读错误按触发原因标记 Stalled（T3.3a 口径 2/3）。
+func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration, dec *sse.Decoder, res PumpResult, sawStop bool, onEvent func(sse.Event), guard *attemptGuard) PumpResult {
 	rc := http.NewResponseController(w)
 	handle := func(evs []sse.Event, ferr error) {
 		if ferr != nil {
@@ -97,9 +99,17 @@ func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration,
 			}
 			evs, ferr := dec.Feed(chunk)
 			handle(evs, ferr)
+			if guard != nil {
+				guard.Reset() // 有字节即上游活着：延长 idle 期限
+			}
 		}
 		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) {
+			// 归因顺序（T3.3a）：看门狗已触发时，即使上游因被取消而「干净关流」
+			// （Read 以 EOF 形态返回），也归因网关超时——stalled，绝不标 truncated。
+			if guard != nil && guard.Reason() != guardNone {
+				res.Stalled = true
+				res.Err = fmt.Errorf("gateway: %s 超时中止（未见 message_stop）", guardReasonText(guard.Reason()))
+			} else if !errors.Is(rerr, io.EOF) {
 				res.Err = fmt.Errorf("gateway: 读上游失败: %w", rerr)
 			}
 			break
@@ -108,7 +118,8 @@ func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration,
 	// EOF：交付解析器内以终结符收尾的最后一帧（半帧按设计丢弃）
 	fevs, ferr := dec.Flush()
 	handle(fevs, ferr)
-	res.Truncated = !sawStop
+	// 语义分界（T3.3a）：EOF 未见 stop = truncated；网关超时主动中止 = stalled——互斥。
+	res.Truncated = !sawStop && !res.Stalled
 	return res
 }
 
@@ -165,7 +176,7 @@ func isPreambleKind(k anthropic.StreamKind) bool {
 // pumpLoop 继续 Streaming → Done/Truncated（v0.1 语义不变）。未见内容证据而
 // EOF/读错误/流内 error/前导超限 → 返回 (false, 已解析统计, 失败描述)，此刻客户端
 // 零字节、头未写出。onEvent 照常收到前导期事件（遥测旁路不缺席，且只此一次）。
-func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64, attempts int, fb *time.Duration) (bool, PumpResult, *windowFailure) {
+func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64, attempts int, fb *time.Duration, guard *attemptGuard) (bool, PumpResult, *windowFailure) {
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
@@ -194,6 +205,9 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 			// message_stop 可能同批——提前 break 会丢掉同批的 stop，完整流被误标截断。
 			exit := false
 			for _, ev := range evs {
+				if guard != nil {
+					guard.MarkFirstEvent() // 首事件到达即解除 ttft 线（01 §6.3：ttft 管到首个事件）
+				}
 				if onEvent != nil {
 					onEvent(ev) // 前导期事件也进遥测旁路（tap 只此一次，无重放）
 				}
@@ -226,10 +240,24 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 				exit = true
 			}
 			if exit {
-				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent, attempts, fb)
+				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent, attempts, fb, guard)
 			}
 		}
 		if rerr != nil {
+			// 归因顺序同 pumpLoop：看门狗已触发优先于 EOF 判定（max 若被 EOF 搪塞成
+			// windowTransport 会被误重试——30m 再烧一轮）。
+			if guard != nil && guard.Reason() != guardNone {
+				switch guard.Reason() {
+				case guardTTFT:
+					// 首事件未在 ttft 内到达——窗口内失败，走既有重试（验收 1）
+					return fail(windowTransport, fmt.Errorf("gateway: ttft 超时（首事件 %v 内未到）", guard.t.TTFT))
+				case guardIdle:
+					return fail(windowTransport, fmt.Errorf("gateway: stream_idle 超时（前导期 %v 无事件）", guard.t.StreamIdle))
+				default: // guardMax
+					// 单 attempt 总时长兜底——中止不重试（重试只是再烧 30m）
+					return fail(windowAbort, fmt.Errorf("gateway: max_duration 超时（%v 无首事件）", guard.t.MaxDuration))
+				}
+			}
 			if errors.Is(rerr, io.EOF) {
 				return fail(windowTransport, errors.New("gateway: 上游在前导内结束（未见内容与 message_stop）"))
 			}
@@ -241,7 +269,7 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 // pumpWindowedExit 是窗口出口：写诊断头 + 写头（透传 + 剥 Content-Length）+ 放行前导原文 +
 // 交 pumpLoop 继续（前导解码器原样续流——事件与字节都不重复）。出口写客户端失败时
 // 头已发出无法重试，按泵语义记 res.Err 如实收尾。
-func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event), attempts int, fb *time.Duration) (bool, PumpResult, *windowFailure) {
+func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event), attempts int, fb *time.Duration, guard *attemptGuard) (bool, PumpResult, *windowFailure) {
 	rc := http.NewResponseController(w)
 	setTTFTHeader(w, fbDeref(fb))
 	copyResponseHeader(w, resp, attempts, true)
@@ -264,8 +292,21 @@ func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sa
 		res.Err = fmt.Errorf("gateway: 写客户端失败: %w", werr)
 		return true, res, nil // 头已发出：无法重试，按泵写失败语义如实收尾
 	}
-	out := pumpLoop(w, resp.Body, writeTimeout, dec, res, sawStop, onEvent)
+	out := pumpLoop(w, resp.Body, writeTimeout, dec, res, sawStop, onEvent, guard)
 	return true, out, nil
+}
+
+// guardReasonText 观测文本（日志/事件用）。
+func guardReasonText(r guardReason) string {
+	switch r {
+	case guardTTFT:
+		return "ttft"
+	case guardIdle:
+		return "stream_idle"
+	case guardMax:
+		return "max_duration"
+	}
+	return "unknown"
 }
 
 // isEventStream 判断响应是否 SSE。C14 的 Bedrock 二进制流不是该类型，
