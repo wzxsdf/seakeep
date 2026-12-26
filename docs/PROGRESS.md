@@ -8,7 +8,7 @@
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
 > 最后更新：2026-12-27（**T3.4（熔断器）实现完成——[PR #33](https://github.com/wzxsdf/seakeep/pull/33) 已开出
-> **（红 `33de4d6` +560 → 绿 `dfc4e40` +492/−36；五项验收全落、变异 3/3 红、干净树冒烟三观察点全中）；
+> **（红 `33de4d6` +560 → 绿 `dfc4e40` +495/−39；五项验收全落、变异 3/3 红、干净树冒烟三观察点全中）；
 > T3.3 ✅ 整体 done（`c1baf60`+`5c71c2c`）——M3 3/8**；windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 3 次复发**，
 > 见挂账）两案仍待拍板；真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
 
@@ -67,10 +67,10 @@ attempts:2、idle 2s 中止截断三帧无伪造 stop 且 usage 截断数=0（st
 `--keepalive-gap`（默认 100s）；变异 3/3 全红、冒烟三观察点全中；实现期抓到一处真数据竞争
 （补发写 vs finishRequest 回收 bufio.Writer——stop+waitDone 修复）；core 88.6%）。
 **T3.3 ✅ 整体 done——M3 3/8**。**T3.4 🔧 in review（2026-12-27，[PR #33](https://github.com/wzxsdf/seakeep/pull/33)）**
-（红 `33de4d6` +560 → 绿 `dfc4e40` +492/−36 + 证据节 `08b361b`；实现（非测试）4 文件 +391/−2：
+（红 `33de4d6` +560 → 绿 `dfc4e40` +495/−39 + 证据节 `08b361b`；实现（非测试）4 文件 +391/−2：
 三态全原子状态机 + 60s 秒桶时间滑动窗口 + 翻倍重开封顶 5min + 半开 3 名额 + KindCircuit 事件与
 两个聚合指标（粒度进事件字段不进标签）；五项验收全落——含 gobreaker v1.0.0 同点对照（差异点注释）
-与性质分离（判定线从剧本推导）；变异 3/3 红、`-race` ×3/×5 稳定、circuit 96.7%；冒烟干净树
+与性质分离（判定线从剧本推导）；变异 3/3 红、`-race` ×3/×5 稳定、circuit 97.5%；冒烟干净树
 `dfc4e40` demo 二进制三观察点全中）。审查通过由人合并。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
@@ -162,7 +162,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | T3.1 重试器与退避 | ✅ done | [PR #27](https://github.com/wzxsdf/seakeep/pull/27) 已合并（2026-12-22 → `cc9a276`，merge）：红 `f0e8383`（+773）→ 绿 `1bf3472`（Go 实现 401/−20）；retry 覆盖率 **91.7%** / testutil **100%**、`FuzzDecide` 259 万次 0 失败、`-race` 全绿；**分类器复用 `anthropic.ClassifyResponse`（T1.2a 既有、零调用方——单一事实源，审查明确认可，变异 M5 证明委托绑定）**，retry 侧补 `x-should-retry` 三态与已解析 retry-after；四条验收全落（1 万次采样精确分位 / retry-after 下界 / 预算耗尽即停 / 对照测试 sethvargo 完全一致 + failsafe 次数精确）；testutil Clock/Rand 首次落地；审查 **Approve**（评论承载，五变异全抓）——minor-1 测试计数 26 实为 25+1 入 gotchas、nit-1 双时钟入口挂账归 T3.2 |
 | T3.2 前导缓冲与安全重试窗口 | 🔧 **implementing** | 拆 a/b（口径 2026-12-22 按建议拍定）。**a 段 ✅**（[PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c`，2026-12-23）：泵状态机 + 前导缓冲（1 MiB 有界）+ `RetryFactory` 注入（nil=现状单次**重试**语义；窗口缓冲按 ADR-0004 已进生产路径）+ 非流式同窗；**出口判定精化为前导白名单制**（协议外事件照常透传，审查认可）；红 `fec611b` +376 → 绿 +339/−68、core 87.2%、契约零改动、双构建冒烟一致；审查 Approve（M4/M1e/M3b 决定性含两条挂死形态）；macos 三连零步取消由人以其余证据裁决合并。**b 段 ✅**（[PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`，2026-12-23）：serve 默认启用重试（4/120s + flag）、等待走注入时钟（Clock.After + ctx 取消）、流内 error 分类（protocol StreamErrorClass，unknown→Fatal）、观测三件套（attempts 累加 + retry_wait 直方图 + 诊断头 attempts:2/ttft 含重试等待）；**真实重试形态冒烟五形态全过**（含 always-500 耗尽透传 + /metrics 累加实测）；变异 3 条全红；核查漏项结清（attempts 头 v0.1 已有恒 1）|
 | T3.3 四段超时与保活 | ✅ **done** | 拆 a/b（口径 2026-12-23 按建议拍定）。**a 段 ✅**（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`，2026-12-27 merge；审查 Approve）：四段超时（ttft/stream_idle/max_duration，看门狗单 goroutine 相位机）+ C11 装配期校验 + `TestContract_C11`（coverage 同步）+ `Stalled` 观测位（与 Truncated 互斥）+ 四 serve flag；**ttft 进 T3.2 窗口走既有重试（验收 1 零新机制）**；冒烟两观察点全中；core 87.5%。**b 段 ✅**（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`，2026-12-27 merge；审查 Approve 合并前零动作项）：验收 3 补发 ping——窗口出口启动（ADR-0004 前导期绝不生成）、金样本形态、不进 tap/Events、不重置 idle + `--keepalive-gap`（默认 100s）；变异 3/3 红、冒烟三观察点全中（4 帧 ping / 截断数=0）；stop+waitDone 修复 finishRequest 竞态；core 88.6%。**剩余：验收 3 真实客户端形态（长思考不被 Claude Code 看门狗切断）由人择机执行挂账** |
-| T3.4 熔断器 | 🔧 **in review** | [PR #33](https://github.com/wzxsdf/seakeep/pull/33)（红 `33de4d6` +560 → 绿 `dfc4e40` +492/−36，实现 +391/−2）：三态全原子状态机（转移 CAS 恰一次，mutex 只护秒桶记账）+ 60s 秒桶时间滑动窗口（total/failures 双计数，Fatal/Capability/Auth 计请求不计失败）+ 翻倍重开封顶 5min + 半开 3 名额 + `ErrOpen` 带 retryAfter；**验收五条全落**——100 goroutine `-race` / 双误开防线 / 三类指标（KindCircuit 事件粒度进字段 + gauge/counter 同步更新不经总线 + 无标签）/ gobreaker v1.0.0 同点对照（差异三点注释）/ 性质分离（判定线从剧本推导）；变异 3/3 红、circuit 96.7%、干净树 `dfc4e40` 冒烟三观察点全中；dispatch 接线/503 面/装配校验/flag 归 T3.5 |
+| T3.4 熔断器 | 🔧 **in review** | [PR #33](https://github.com/wzxsdf/seakeep/pull/33)（红 `33de4d6` +560 → 绿 `dfc4e40` +495/−39，实现 +391/−2）：三态全原子状态机（转移 CAS 恰一次，mutex 只护秒桶记账）+ 60s 秒桶时间滑动窗口（total/failures 双计数，Fatal/Capability/Auth 计请求不计失败）+ 翻倍重开封顶 5min + 半开 3 名额 + `ErrOpen` 带 retryAfter；**验收五条全落**——100 goroutine `-race` / 双误开防线 / 三类指标（KindCircuit 事件粒度进字段 + gauge/counter 同步更新不经总线 + 无标签）/ gobreaker v1.0.0 同点对照（差异三点注释）/ 性质分离（判定线从剧本推导）；变异 3/3 红、circuit 97.5%、干净树 `dfc4e40` 冒烟三观察点全中；dispatch 接线/503 面/装配校验/flag 归 T3.5 |
 
 ## 挂账与待决
 
