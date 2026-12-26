@@ -3,6 +3,7 @@ package route
 import (
 	"errors"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,10 +166,10 @@ func TestPickProbeWhenBackupCooled(t *testing.T) {
 func TestAllOpenReturnsMinRetryAfter(t *testing.T) {
 	clk := testutil.NewFakeClock(base)
 	r, primary, backup := newRegistry(t, clk, func(c *Config) { c.Circuit.OpenFor = 60 * time.Second })
-	tripOpen(t, backup, clk)  // until T+80，时钟 T+20
-	tripOpen(t, primary, clk) // until T+99，时钟 T+40
+	tripOpen(t, backup, clk)  // trip 于 T+19，until T+79；时钟 T+20
+	tripOpen(t, primary, clk) // trip 于 T+39，until T+99；时钟 T+40
 	clk.Advance(time.Second)
-	// T+41：主余量 ~58s、备余量 ~39s → min = 备余量（先恢复者先值得再试）
+	// T+41：主余量 58s、备余量 38s → min = 备余量（先恢复者先值得再试）
 	up, reason, err := r.Pick("m1")
 	if err == nil {
 		t.Fatalf("全开应拒, got %v", up)
@@ -180,8 +181,11 @@ func TestAllOpenReturnsMinRetryAfter(t *testing.T) {
 	if !errors.As(err, &eo) {
 		t.Fatalf("应返回 *ErrAllOpen: %v", err)
 	}
-	if eo.RetryAfter <= 38*time.Second || eo.RetryAfter > 40*time.Second {
-		t.Fatalf("RetryAfter = %v, want 备余量 (~39s)", eo.RetryAfter)
+	if msg := eo.Error(); !strings.Contains(msg, "熔断打开") {
+		t.Fatalf("ErrAllOpen 消息应可读（含「熔断打开」）: %q", msg)
+	}
+	if eo.RetryAfter != 38*time.Second {
+		t.Fatalf("RetryAfter = %v, want 38s（备余量）", eo.RetryAfter)
 	}
 }
 

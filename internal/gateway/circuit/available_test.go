@@ -50,4 +50,13 @@ func TestAvailableAndRetryAfterHint(t *testing.T) {
 	if !b.Available() {
 		t.Fatal("half_open 应可用")
 	}
+	// Probing：closed=false / open 未到期=false / 冷却到期=true / half_open=true
+	//（前三相已在上面走过，此处补 half_open 与 closed 两侧）
+	if !b.Probing() {
+		t.Fatal("half_open 应处于探测位")
+	}
+	b2 := New(Defaults(), clk)
+	if b2.Probing() {
+		t.Fatal("closed 不处于探测位")
+	}
 }
