@@ -2,6 +2,7 @@ package circuit
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,6 +59,39 @@ func TestClosedStaysBelowMinRequests(t *testing.T) {
 	}
 }
 
+// 口径 2 的另一半：Fatal/Capability/Auth 计请求**不计失败**（01 §6.5）——
+// total 达到 min_requests 而真失败率低于门槛时不得打开。
+func TestNonTransientFailuresNotCounted(t *testing.T) {
+	clk := testutil.NewFakeClock(base)
+	b, _ := newBreaker(t, clk, nil)
+	for i := 0; i < 5; i++ { // 真失败 5 个（Transient）
+		_ = attempt(b, anthropic.ClassTransient)
+		clk.Advance(time.Second)
+	}
+	for i := 0; i < 20; i++ { // Fatal 计请求不计失败——total 破 20 也不得开
+		_ = attempt(b, anthropic.ClassFatal)
+		clk.Advance(time.Second)
+	}
+	for i := 0; i < 4; i++ {
+		_ = attempt(b, anthropic.ClassNone)
+		clk.Advance(time.Second)
+	}
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("真失败率 5/29 < 0.5 应保持 closed, got %v", got)
+	}
+	_ = attempt(b, anthropic.ClassTransient) // 真失败率 6/30 = 0.2，仍低于门槛
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("6/30 < 0.5 应保持 closed, got %v", got)
+	}
+}
+
+// fill 的零值语义：全零配置与 Defaults 等价（装配期未显式配置即全默认）。
+func TestFillZeroConfigEqualsDefaults(t *testing.T) {
+	if got := (Config{}).fill(); got != Defaults() {
+		t.Fatalf("零值 fill = %+v, want %+v", got, Defaults())
+	}
+}
+
 // 打开条件两条同时满足（min_requests ∧ failure_ratio）：第 20 个失败触发打开；
 // ErrOpen.RetryAfter = 首次打开时长 15s；转移事件恰一条 Closed→Open。
 func TestOpensWhenBothThresholdsMet(t *testing.T) {
@@ -78,20 +112,13 @@ func TestOpensWhenBothThresholdsMet(t *testing.T) {
 	if got := b.State(); got != StateClosed {
 		t.Fatalf("total=19 未达门槛应仍 closed: %v", got)
 	}
-	// 第 20 个失败：total=20、failures=10 → ratio 0.5 达标 → 打开
-	err := attempt(b, anthropic.ClassTransient)
-	if err == nil {
-		t.Fatal("min_requests 与 failure_ratio 同时达标应打开")
-	}
-	var eo *ErrOpen
-	if !errors.As(err, &eo) {
-		t.Fatalf("被拒应返回 *ErrOpen: %v", err)
-	}
-	if eo.RetryAfter != 15*time.Second {
-		t.Fatalf("首次打开时长 RetryAfter = %v, want 15s", eo.RetryAfter)
+	// 第 20 个失败：total=20、failures=10 → ratio 0.5 达标 → 打开。「打开」发生在
+	// Record 内——本次 attempt 的 Allow 已放行，拒流从下一次 Allow 起体现。
+	if err := attempt(b, anthropic.ClassTransient); err != nil {
+		t.Fatalf("触发打开的这次 attempt 自身不应被拒: %v", err)
 	}
 	if got := b.State(); got != StateOpen {
-		t.Fatalf("应 open, got %v", got)
+		t.Fatalf("第 20 个失败后应 open, got %v", got)
 	}
 	tr := *trans
 	if len(tr) != 1 || tr[0].From != StateClosed || tr[0].To != StateOpen {
@@ -100,9 +127,17 @@ func TestOpensWhenBothThresholdsMet(t *testing.T) {
 	if tr[0].OpenFor != 15*time.Second {
 		t.Fatalf("转移事件 OpenFor = %v, want 15s", tr[0].OpenFor)
 	}
-
-	// ratio 单独达标也不够：总量不足的 100% 失败（19 次）不开——验收 2 的另一半
-	// 已在 TestClosedStaysBelowMinRequests 覆盖，此处不复述。
+	err := attempt(b, anthropic.ClassTransient) // 打开后的下一次 Allow 被拒
+	var eo *ErrOpen
+	if !errors.As(err, &eo) {
+		t.Fatalf("被拒应返回 *ErrOpen: %v", err)
+	}
+	if eo.RetryAfter != 15*time.Second {
+		t.Fatalf("首次打开时长 RetryAfter = %v, want 15s", eo.RetryAfter)
+	}
+	if msg := eo.Error(); !strings.Contains(msg, "熔断打开") {
+		t.Fatalf("ErrOpen 消息应可读（含「熔断打开」）: %q", msg)
+	}
 }
 
 // 冷却到期 → 半开放行恰好 Probes=3 个探测名额，第 4 个拒；转移事件 Open→HalfOpen。
@@ -171,11 +206,15 @@ func TestProbeFailureReopensWithDoubledOpenFor(t *testing.T) {
 	if err := b.Allow(); err != nil {
 		t.Fatalf("满 30s 应再次半开放行: %v", err)
 	}
-	// 末条转移：HalfOpen→Open
+	// 转移序列：C→O（trip）、O→H（首次半开）、H→O（重开 30s）、O→H（本次半开——
+	// 本次 Allow 消耗了一个探测名额并发出的转移）。重开断言取第三条。
 	tr := *trans
-	last := tr[len(tr)-1]
-	if last.From != StateHalfOpen || last.To != StateOpen || last.OpenFor != 30*time.Second {
-		t.Fatalf("重开转移 = %+v, want HalfOpen→Open OpenFor=30s", last)
+	if len(tr) != 4 {
+		t.Fatalf("转移事件 = %v, want 4 条", tr)
+	}
+	reopen := tr[2]
+	if reopen.From != StateHalfOpen || reopen.To != StateOpen || reopen.OpenFor != 30*time.Second {
+		t.Fatalf("重开转移 = %+v, want HalfOpen→Open OpenFor=30s", reopen)
 	}
 }
 
@@ -214,9 +253,14 @@ func TestProbesSuccessClosesAndResets(t *testing.T) {
 		t.Fatalf("窗口重置后 19 次失败不应打开, got %v", got)
 	}
 	// 打开时长已重置：再次打开时 RetryAfter 应回 15s（不是累积翻倍值）。
-	if err := attempt(b, anthropic.ClassTransient); err == nil {
-		t.Fatal("第 20 次失败应再次打开")
+	// 打开发生在第 20 个 Record 内，拒流从下一次 Allow 起体现。
+	if err := attempt(b, anthropic.ClassTransient); err != nil {
+		t.Fatalf("触发打开的 attempt 自身不应被拒: %v", err)
 	}
+	if got := b.State(); got != StateOpen {
+		t.Fatalf("重置后第 20 次失败应再次打开, got %v", got)
+	}
+	err := attempt(b, anthropic.ClassTransient)
 	var eo *ErrOpen
 	if !errors.As(err, &eo) || eo.RetryAfter != 15*time.Second {
 		t.Fatalf("重置后首次打开 RetryAfter = %v, want 15s", eo)
@@ -231,7 +275,7 @@ func TestReopenDoublingCapsAtMaxOpen(t *testing.T) {
 		_ = attempt(b, anthropic.ClassTransient)
 		clk.Advance(time.Second)
 	}
-	want := []time.Duration{30, 60, 120, 240, 300, 300} // 每次重开后的打开时长
+	want := []int{30, 60, 120, 240, 300, 300} // 每次重开后的打开时长（秒）
 	for cycle, w := range want {
 		clk.Advance(currentOpenForOf(t, b)) // 推进当前打开时长 → 半开
 		if err := b.Allow(); err != nil {
@@ -243,8 +287,8 @@ func TestReopenDoublingCapsAtMaxOpen(t *testing.T) {
 		if !errors.As(err, &eo) {
 			t.Fatalf("第 %d 轮重开后应拒: %v", cycle+1, err)
 		}
-		if eo.RetryAfter != w*time.Second {
-			t.Fatalf("第 %d 轮打开时长 = %v, want %vs", cycle+1, eo.RetryAfter, w)
+		if got := eo.RetryAfter; got != time.Duration(w)*time.Second {
+			t.Fatalf("第 %d 轮打开时长 = %v, want %vs", cycle+1, got, w)
 		}
 	}
 }
@@ -299,18 +343,21 @@ func TestConcurrent100GoroutinesNoRace(t *testing.T) {
 }
 
 // 验收 5：随机故障序列下，「熔断打开期间」的上游错误率显著高于「关闭期间」——
-// 熔断状态必须是对真实上游健康的有效预测。剧本注入（SeqRand）：40 连续失败 +
-// 40 连续成功循环；判定线从剧本推导（失败段内必然全败、成功段内必然全胜）。
+// 熔断状态必须是对真实上游健康的有效预测。剧本注入（SeqRand）：400 连续失败 +
+// 400 连续成功 ×3 轮（确定性剧本，非统计抽样）；判定线从剧本推导（见断言处注释）。
+// MaxOpen 收紧为 20s：探测节奏被封顶在 ~每 20s 一次，否则翻倍 schedule 会把
+// 探测推进到下一个健康段（40~60s 的失败段短于 30/60/120s 的打开时长）。
 func TestPropertyFailureRateSeparation(t *testing.T) {
 	clk := testutil.NewFakeClock(base)
-	b := New(Defaults(), clk)
-	// 剧本：40 fail + 40 success 循环，取 3 轮 = 240 次
+	cfg := Defaults()
+	cfg.MaxOpen = 20 * time.Second
+	b := New(cfg, clk)
 	var script []int64
 	for round := 0; round < 3; round++ {
-		for i := 0; i < 40; i++ {
+		for i := 0; i < 400; i++ {
 			script = append(script, 0) // 0 → 失败
 		}
-		for i := 0; i < 40; i++ {
+		for i := 0; i < 400; i++ {
 			script = append(script, 1) // 1 → 成功
 		}
 	}
@@ -344,10 +391,13 @@ func TestPropertyFailureRateSeparation(t *testing.T) {
 	if openContacts == 0 || closedContacts == 0 {
 		t.Fatalf("样本不足: open=%d closed=%d", openContacts, closedContacts)
 	}
-	// 判定线从剧本推导：打开态接触只发生在失败段（剧本前 40 全败）→ 失败率应 ≥0.8；
-	// 关闭态接触主体在成功段 → ≤0.2。这不是统计断言——剧本决定界。
-	if got := float64(openFails) / float64(openContacts); got < 0.8 {
-		t.Fatalf("打开期上游错误率 = %.2f (%d/%d), want ≥0.80", got, openFails, openContacts)
+	// 判定线从剧本推导（非统计断言）：打开态接触 = 探测——失败段 400s 内探测节奏
+	// ~每 20s（MaxOpen 封顶）→ 每 episode 约 18~19 个全败探测，段尾越界进健康段的
+	// 成功探测每 episode 至多 3 个（名额 3）→ 下界 18/(18+3) ≈ 0.86，断言取 0.75
+	// 留窗口稀释（trip 延迟 ~1 桶宽）的余量；关闭态接触 = trip 前的 ~20 个失败 +
+	// 健康段全部 → 上界 20/(3×400) 量级，断言取 0.20。
+	if got := float64(openFails) / float64(openContacts); got < 0.75 {
+		t.Fatalf("打开期上游错误率 = %.2f (%d/%d), want ≥0.75", got, openFails, openContacts)
 	}
 	if got := float64(closedFails) / float64(closedContacts); got > 0.2 {
 		t.Fatalf("关闭期上游错误率 = %.2f (%d/%d), want ≤0.20", got, closedFails, closedContacts)

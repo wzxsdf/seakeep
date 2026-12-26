@@ -52,15 +52,29 @@ func TestWireTelemetry(t *testing.T) {
 	if err := b.Allow(); err != nil {
 		t.Fatalf("半开探测放行: %v", err)
 	}
+	b.Record(anthropic.ClassNone) // 该 Allow 消耗了探测名额 1——探测成功要记账
 	if got := promtest.ToFloat64(m.CircuitOpen()); got != 0 {
 		t.Fatalf("半开后 seakeep_circuit_open = %v, want 0", got)
+	}
+	// 探测 2/3 全成 → 关闭（H→C 转移的 openDelta 必须为 0，gauge 不再下探）
+	for i := 0; i < 2; i++ {
+		if err := b.Allow(); err != nil {
+			t.Fatalf("探测 %d 放行: %v", i+2, err)
+		}
+		b.Record(anthropic.ClassNone)
+	}
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("3 探测全成应关闭, got %v", got)
+	}
+	if got := promtest.ToFloat64(m.CircuitOpen()); got != 0 {
+		t.Fatalf("关闭后 seakeep_circuit_open = %v, want 0", got)
 	}
 
 	_ = bus.Close() // 排空
 	mu.Lock()
 	defer mu.Unlock()
-	if len(evs) != 2 {
-		t.Fatalf("总线转移事件 = %d 条, want 2（closed→open、open→half_open）", len(evs))
+	if len(evs) != 3 {
+		t.Fatalf("总线转移事件 = %d 条, want 3（closed→open、open→half_open、half_open→closed）", len(evs))
 	}
 	e := evs[0]
 	if e.Kind != telemetry.KindCircuit || e.Upstream != "up1" || e.Model != "glm-5.3" {
@@ -71,5 +85,8 @@ func TestWireTelemetry(t *testing.T) {
 	}
 	if evs[1].CircuitFrom != "open" || evs[1].CircuitTo != "half_open" {
 		t.Fatalf("半开事件内容不符: %+v", evs[1])
+	}
+	if evs[2].CircuitFrom != "half_open" || evs[2].CircuitTo != "closed" {
+		t.Fatalf("关闭事件内容不符: %+v", evs[2])
 	}
 }

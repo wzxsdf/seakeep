@@ -72,7 +72,7 @@ func TestGobreakerParityTripsAtSameRequest(t *testing.T) {
 			}
 			return nil, nil
 		})
-		if gerr != nil && gbTrippedAt < 0 && errors.Is(gerr, gobreaker.ErrOpenError) {
+		if gerr != nil && gbTrippedAt < 0 && errors.Is(gerr, gobreaker.ErrOpenState) {
 			gbTrippedAt = i + 1
 		}
 	}
