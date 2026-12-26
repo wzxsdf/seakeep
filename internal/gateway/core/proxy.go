@@ -15,6 +15,7 @@ import (
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/sse"
+	"github.com/wzxsdf/seakeep/internal/testutil"
 )
 
 // Proxy 是单上游的代理核心（T1.4 只有单次 attempt；attempt 循环与重试在 T3.x）。
@@ -39,6 +40,17 @@ type Proxy struct {
 	//（契约测试黑盒直打的路径零改动）。PreambleLimit 是前导缓冲上限，<=0 取默认。
 	RetryFactory  func() RetryController
 	PreambleLimit int64
+
+	// T3.3a：四段超时（零值取默认，Timeouts.fill）与时间注入面（nil = wallClock）。
+	Timeouts Timeouts
+	Clock    testutil.Clock
+}
+
+func (p *Proxy) clockOrWall() testutil.Clock {
+	if p.Clock == nil {
+		return wallClock{}
+	}
+	return p.Clock
 }
 
 // DefaultPreambleLimit 是前导缓冲上限默认值：1 MiB。合法前导（message_start、ping）
@@ -95,6 +107,11 @@ type RequestInfo struct {
 	// RetryWaitMS 是各次重试决策等待之和（进入等待即计，不含上游自身耗时）。
 	Attempts    int
 	RetryWaitMS int64
+
+	// T3.3a：网关主动中止（stream_idle/max_duration 超时）且未见 message_stop。
+	// 与 Truncated 的分界：上游 EOF = truncated；网关超时 = stalled。经事件与日志
+	// 承载（拍板口径 3：不进库列，无迁移）。
+	Stalled bool
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -165,6 +182,7 @@ type hookState struct {
 	// T3.2b：重试观测（交付时回填；与 fb/facts 同归属——最终交付 attempt 的事实）。
 	attempts    int
 	retryWaitMS int64
+	stalled     bool // T3.3a：网关超时中止（交付 attempt 的 PumpResult.Stalled）
 }
 
 // fire 组装 RequestInfo 并回调。每请求恰一次（ServeHTTP 保证单调用点）。
@@ -196,6 +214,7 @@ func (hs *hookState) fire(p *Proxy) {
 	}
 	info.DurationMS = time.Since(hs.start).Milliseconds()
 	info.Attempts, info.RetryWaitMS = hs.attempts, hs.retryWaitMS
+	info.Stalled = hs.stalled
 	p.OnRequestDone(info)
 }
 
@@ -236,16 +255,22 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	var waitTotal int64
 	for {
 		attemptNo++
-		resp, err := p.attempt(r.Context(), req)
+		// 每个 attempt 一个看门狗（T3.3a）：ttft/stream_idle/max_duration 到点 cancel
+		// actx 使阻塞 Read 立即返回；defer 不可用于循环体——每条退出路径显式 cancelGuard。
+		guard, actx, cancelGuard := newAttemptGuard(r.Context(), p.Timeouts, p.clockOrWall())
+		resp, err := p.attempt(actx, req)
 		if err != nil {
-			// 传输失败：从未向客户端写过任何字节。
+			// 传输失败：从未向客户端写过任何字节。看门狗触发（如 ttft）时如实命名。
+			err = guardNamedErr(guard, err)
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
+				cancelGuard()
 				continue
 			}
 			if hs != nil {
 				hs.err = err
 				hs.attempts, hs.retryWaitMS = attemptNo, waitTotal
 			}
+			cancelGuard()
 			writeGatewayError(w, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("上游连接失败：%v", err), true)
 			return
@@ -269,14 +294,16 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 
 		if isEventStream(resp.Header.Get("Content-Type")) {
 			// SSE：头在窗口出口才写（T3.2a 核心改动——头一发出就无法重试）。
-			delivered, res, wfail := pumpWindowed(r.Context(), w, resp, p.writeTimeout(), p.tapFor(hs, &facts), p.preambleLimit(), attemptNo, &fb)
+			delivered, res, wfail := pumpWindowed(actx, w, resp, p.writeTimeout(), p.tapFor(hs, &facts), p.preambleLimit(), attemptNo, &fb, guard)
 			if delivered {
 				_ = resp.Body.Close() // 每条路径显式归还连接（手册 §7 资源项）
+				cancelGuard()
 				if hs != nil {
 					hs.status = resp.StatusCode
 					hs.ct = resp.Header.Get("Content-Type")
 					hs.upstreamRequestID = resp.Header.Get("Request-Id")
 					hs.respBytes, hs.events, hs.parseErrs, hs.truncated = res.Bytes, res.Events, res.ParseErrs, res.Truncated
+					hs.stalled = res.Stalled
 					hs.firstByte, hs.facts = fb, facts
 					hs.attempts, hs.retryWaitMS = attemptNo, waitTotal
 					hs.respBody, hs.respFull = capBuf, capFull
@@ -291,6 +318,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			}
 			// 窗口内失败：客户端零字节。归还连接后交决策器。
 			_ = resp.Body.Close()
+			cancelGuard()
 			if wfail.kind != windowAbort {
 				f := retry.FactsFromResponse(0, nil, nil, time.Now())
 				if wfail.kind == windowStreamError {
@@ -299,9 +327,11 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 					f = retry.Facts{Class: anthropic.StreamErrorClass(wfail.errType)}
 				}
 				if retryWindow(rc, r.Context(), f, &waitTotal) {
+					cancelGuard()
 					continue
 				}
 			}
+			cancelGuard()
 			if wfail.kind == windowStreamError {
 				// 耗尽/不可重试：透传上游的 error 流原文（含 error 事件字节）——如实不伪造。
 				setTTFTHeader(w, fb)
@@ -329,6 +359,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 				hs.err = wfail.err
 				hs.attempts, hs.retryWaitMS = attemptNo, waitTotal
 			}
+			cancelGuard()
 			if wfail.kind == windowAbort {
 				writeGatewayError(w, http.StatusBadGateway, "api_error",
 					fmt.Sprintf("上游前导超过 %d 字节缓冲上限", p.preambleLimit()), false)
@@ -342,8 +373,10 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// 非流式：整响应缓冲（此刻头未写——天然窗口）→ 分类决策 → 交付。
 		body, rerr := p.readNonStream(resp)
 		_ = resp.Body.Close()
+		cancelGuard()
 		if rerr != nil && !errors.Is(rerr, errNonStreamTooLarge) {
-			// 读失败：同传输失败，可重试。
+			// 读失败：同传输失败，可重试（非流式的响应头超时由 Transport 既有
+			// ResponseHeaderTimeout 承载——T1.5 先例，本任务不重复建）。
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 				continue
 			}
