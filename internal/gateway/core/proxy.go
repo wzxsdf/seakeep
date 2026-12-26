@@ -251,6 +251,10 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		rc = p.RetryFactory()
 	}
 
+	// T3.3b：保活补发器随请求构造，但只在窗口出口（响应头已写出）才 start——
+	// 未交付的 attempt 与前导期绝不生成（ADR-0004）。
+	ka := newKeepalive(w, p.Timeouts.KeepaliveGap, p.clockOrWall(), p.writeTimeout())
+
 	attemptNo := 0
 	var waitTotal int64
 	for {
@@ -294,7 +298,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 
 		if isEventStream(resp.Header.Get("Content-Type")) {
 			// SSE：头在窗口出口才写（T3.2a 核心改动——头一发出就无法重试）。
-			delivered, res, wfail := pumpWindowed(actx, w, resp, p.writeTimeout(), p.tapFor(hs, &facts), p.preambleLimit(), attemptNo, &fb, guard)
+			delivered, res, wfail := pumpWindowed(actx, w, resp, p.writeTimeout(), p.tapFor(hs, &facts), p.preambleLimit(), attemptNo, &fb, guard, ka)
 			if delivered {
 				_ = resp.Body.Close() // 每条路径显式归还连接（手册 §7 资源项）
 				cancelGuard()
