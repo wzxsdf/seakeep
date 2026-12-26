@@ -30,7 +30,7 @@
 | T3.2 | done | 2026-12-23 | a 段（[PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c`）+ b 段（[PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`）双 Approve 合并；验收 4（真实 Claude Code 前导断连）由人执行挂账（见 [T3.2.md](T3.2.md)） |
 | T3.3 | done | 2026-12-27 | a 段（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`）+ b 段（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`）双 Approve 合并；验收 3 真实客户端形态由人择机执行挂账（见 [T3.3.md](T3.3.md)） |
 | T3.4 | done | 2026-12-27 | 熔断器（[PR #33](https://github.com/wzxsdf/seakeep/pull/33) → `866aff7`，审查 Approve、minor-1 数字勘正合并前完成）；见 [T3.4.md](T3.4.md) |
-| T3.5 | implementing | 2026-12-27 | a 段（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`，审查 Approve）已合并；b 段（dispatch 接线）进行中——t/T3.5-dispatch（见 [T3.5.md](T3.5.md)） |
+| T3.5 | implementing | 2026-12-27 | a 段（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`）已合并；b 段（[PR #35](https://github.com/wzxsdf/seakeep/pull/35)）in review——dispatch 池化接线（见 [T3.5.md](T3.5.md)） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
