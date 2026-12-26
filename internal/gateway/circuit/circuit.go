@@ -31,6 +31,32 @@ const (
 	defaultProbes       = 3
 )
 
+// maxWindow 是窗口的装配期上界：秒桶数组按窗口推导（3600×2×8B ≈ 57KB），更长的
+// 窗口没有 LLM 故障场景上的意义（风暴是分钟级）且内存无界增长。
+const maxWindow = time.Hour
+
+// Validate 装配期校验（T3.5 接线时由装配层调用；T3.4 留的尾巴）：零值=默认语义
+// （fill 先行），校验的是「默认化之后仍越界」的组合。
+func (c Config) Validate() error {
+	v := c.fill()
+	if v.FailureRatio <= 0 || v.FailureRatio > 1 {
+		return fmt.Errorf("circuit: failure_ratio %v 必须在 (0,1]", v.FailureRatio)
+	}
+	if v.Window > maxWindow {
+		return fmt.Errorf("circuit: window %v 超过上界 %v", v.Window, maxWindow)
+	}
+	if v.MinRequests <= 0 {
+		return fmt.Errorf("circuit: min_requests %d 必须为正", v.MinRequests)
+	}
+	if v.Probes <= 0 {
+		return fmt.Errorf("circuit: probes %d 必须为正", v.Probes)
+	}
+	if v.MaxOpen < v.OpenFor {
+		return fmt.Errorf("circuit: max_open %v 不得小于 open_for %v", v.MaxOpen, v.OpenFor)
+	}
+	return nil
+}
+
 // Defaults 返回 01 §6.5 的默认值。
 func Defaults() Config {
 	return Config{
@@ -248,6 +274,36 @@ func (b *Breaker) Record(class anthropic.Class) {
 
 // State 返回当前状态（验收 3 的「当前状态」核对口径；指标面是聚合 gauge）。
 func (b *Breaker) State() State { return State(b.state.Load()) }
+
+// Probing 报告是否处于探测位（half_open；或 open 冷却已到期——下次 Allow 将
+// 进入半开探测）。T3.5 路由选择器用它判断「本 attempt 是否在决定该上游的命运」。
+func (b *Breaker) Probing() bool {
+	switch State(b.state.Load()) {
+	case StateHalfOpen:
+		return true
+	case StateOpen:
+		return !b.clock.Now().Before(time.Unix(0, b.openUntil.Load()))
+	}
+	return false
+}
+
+// Available 报告当前是否值得把流量发给它（closed；或探测位）。只探询、
+// 不转移不消耗名额——选择 ≠ 放行（放行走 Allow）。T3.5 路由选择器用。
+func (b *Breaker) Available() bool {
+	return State(b.state.Load()) == StateClosed || b.Probing()
+}
+
+// RetryAfterHint 返回 open 冷却余量（未到期 >0；否则 0）——池全开时路由层取
+// 各上游最小值作为 503 的 retry-after 提示。
+func (b *Breaker) RetryAfterHint() time.Duration {
+	if State(b.state.Load()) != StateOpen {
+		return 0
+	}
+	if d := time.Unix(0, b.openUntil.Load()).Sub(b.clock.Now()); d > 0 {
+		return d
+	}
+	return 0
+}
 
 // Rejected 返回被拒总数（打开拒流 + 半开名额耗尽；验收 3 的核对口径）。
 func (b *Breaker) Rejected() int64 { return b.rejected.Load() }
