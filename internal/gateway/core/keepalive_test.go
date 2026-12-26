@@ -121,10 +121,19 @@ func TestKeepaliveEmittedDuringStreamSilence(t *testing.T) {
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		b, _ := io.ReadAll(resp.Body)
-		mu.Lock()
-		body = b
-		mu.Unlock()
+		// 增量读取（ReadAll 要等 EOF 才返回——首字节同步点会永远等不到）。
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				body = append(body, buf[:n]...)
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
 	}()
 	<-started
 	spinUntil(t, func() bool {
@@ -134,8 +143,12 @@ func TestKeepaliveEmittedDuringStreamSilence(t *testing.T) {
 	}, "客户端已收到首批内容字节（头已写出）")
 	// 注册同步：hard(30m) + ttft 残留(120s) + idle(150s) + keepalive gap(60s) = 4。
 	spinUntil(t, func() bool { return clk.PendingTimers() == 4 }, "keepalive 与 idle 定时器注册")
-	clk.Advance(60 * time.Second) // ping #1；重挂 60s
-	clk.Advance(60 * time.Second) // ping #2；重挂至 180s（未越过）
+	clk.Advance(60 * time.Second) // ping #1；ka 重挂至 T+120s
+	// 每次推进后等 ka goroutine 完成重挂（Advance 单遍派发——重挂跑在推进之后的
+	// goroutine 里，不等待则下一发 Advance 扑空）。
+	spinUntil(t, func() bool { return clk.PendingTimers() == 4 }, "ping#1 后 ka 重挂")
+	clk.Advance(60 * time.Second) // ttft 残留到期（孤儿通道，无害）+ ping #2；ka 重挂至 180s
+	spinUntil(t, func() bool { return clk.PendingTimers() == 3 }, "ping#2 后 ka 重挂（ttft 残留已清）")
 	clk.Advance(30 * time.Second) // idle 150s 到点中止——单触发（180s 未越过）
 	<-done
 	if postErr != nil {
@@ -171,20 +184,29 @@ func TestKeepaliveEmittedDuringStreamSilence(t *testing.T) {
 	}
 }
 
-// ADR-0004：前导期（响应头未写出）绝不生成保活字节——前导静默全程只有看门狗
-// 两定时器（hard + ttft），无 keepalive 定时器；ttft 到点走既有窗口失败，客户端
-// 收到的是网关错误，不含任何 ping 字节。
+// ADR-0004：窗口打开期（响应头未写出）绝不生成保活字节——上游发来前导帧
+// （message_start + ping，无内容证据）后长思考静默，网关窗口保持打开：此间只有
+// 看门狗三定时器（hard + ttft 残留 + idle），无 keepalive 定时器；idle 到点窗口内
+// 失败走既有决策，客户端收到的是网关错误，不含任何 ping 字节。若违例在前导期
+// 启动补发，100s 的 gap 点会在响应头写出之前向客户端写字节（net/http 隐式 200）
+// ——本测试的双断言（定时器数 + 零 ping 字节）都咬得住。
 func TestKeepaliveNeverDuringPreamble(t *testing.T) {
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		calls.Add(1)
-		<-r.Context().Done() // 零字节静默
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(sseFrame("message_start", `{"message":{"id":"msg_pre"}}`))
+		_, _ = w.Write([]byte("event: ping\ndata: {\"type\": \"ping\"}\n\n"))
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done() // 前导帧后长思考静默——窗口保持打开
 	}))
 	t.Cleanup(func() { up.Close() })
 
 	clk := testutil.NewFakeClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
-	ts := timeoutsProxy(t, up, nil, clk, nil, nil) // 默认组合：gap 100s < ttft 120s
+	ts := timeoutsProxy(t, up, nil, clk, nil, nil) // 默认组合：gap 100s < idle 150s
 
 	done := make(chan struct{})
 	var status int
@@ -193,14 +215,18 @@ func TestKeepaliveNeverDuringPreamble(t *testing.T) {
 		defer close(done)
 		status, body = windowPost(t, ts.URL)
 	}()
-	spinUntil(t, func() bool { return clk.PendingTimers() == 2 }, "前导期仅 hard+ttft 两定时器")
-	clk.Advance(120 * time.Second) // 越过 ttft（100s 的 gap 点被证明无定时器挂起）
+	// 双同步点（a 段调试②复用）：看门狗已注册 + 上游已进入静默——否则推进会
+	// 取消于拨号途中。挂起的应为 hard(30m) + ttft 残留(120s，首事件已转 idle 线)
+	// + idle(150s) = 3 个——**无 keepalive 定时器**（若前导期违例启动则为 4）。
+	spinUntil(t, func() bool { return calls.Load() == 1 }, "attempt 已在上游静默挂住")
+	spinUntil(t, func() bool { return clk.PendingTimers() == 3 }, "窗口打开期仅看门狗三定时器")
+	clk.Advance(150 * time.Second) // 越过 gap 点(100s)与 idle(150s)——正确实现下 100s 无产物
 	<-done
 	if status != http.StatusBadGateway {
-		t.Fatalf("前导耗尽应得网关 502, got %d", status)
+		t.Fatalf("前导期 idle 耗尽（rc nil）应得网关 502, got %d", status)
 	}
 	if strings.Contains(string(body), "event: ping") {
-		t.Fatal("前导期不得生成保活字节（ADR-0004）")
+		t.Fatal("窗口打开期不得生成保活字节（ADR-0004）")
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("上游被调用 %d 次, want 1（rc nil 不重试）", got)
