@@ -43,14 +43,25 @@ func pumpStream(_ context.Context, w http.ResponseWriter, resp *http.Response, w
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
-	return pumpLoop(w, resp.Body, writeTimeout, sse.NewDecoder(), PumpResult{}, false, onEvent, nil)
+	return pumpLoop(w, resp.Body, writeTimeout, sse.NewDecoder(), PumpResult{}, false, onEvent, nil, nil)
 }
 
 // pumpLoop 是泵送主循环（pumpStream 与窗口出口 pumpWindowedExit 共用）：原始字节
 // 逐块写 + 立即 Flush，同一份字节喂解析器产生事件回调；sawStop 由调用方带入
 // （窗口出口可能已在缓冲期见到 stop——无内容完整流不算截断）。guard 非 nil 时
 // 每次成功 Read 重置 idle 期限、读错误按触发原因标记 Stalled（T3.3a 口径 2/3）。
-func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration, dec *sse.Decoder, res PumpResult, sawStop bool, onEvent func(sse.Event), guard *attemptGuard) PumpResult {
+// ka 非 nil 时启用保活补发（T3.3b）：写经 ka.mu 串行化，任何收尾路径 stop 补发器。
+func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration, dec *sse.Decoder, res PumpResult, sawStop bool, onEvent func(sse.Event), guard *attemptGuard, ka *keepalive) PumpResult {
+	if ka != nil {
+		// 正常 EOF / 截断 / stalled / 写失败——所有出口都停掉保活 goroutine，
+		// 且**等它完全退出**再让 handler 返回：net/http 在 finishRequest 会回收
+		// bufio.Writer，补发写若还进行中即数据竞争（全包 -race 实测抓到）。
+		// 等待上界 = 一次带写截止的补发写（writeTimeout），不会无界悬挂。
+		defer func() {
+			ka.stop()
+			ka.waitDone()
+		}()
+	}
 	rc := http.NewResponseController(w)
 	handle := func(evs []sse.Event, ferr error) {
 		if ferr != nil {
@@ -73,6 +84,10 @@ func pumpLoop(w http.ResponseWriter, body io.Reader, writeTimeout time.Duration,
 	// ——Read 的阻塞段（上游帧间隔，长 thinking 靠 ping 保活的正是这种）绝不计入，
 	// 健康流不会被误杀（审查 major-1a）。
 	writeChunk := func(chunk []byte) error {
+		if ka != nil {
+			ka.mu.Lock() // 与保活补发串行化同一 ResponseWriter（含写截止窗口）
+			defer ka.mu.Unlock()
+		}
 		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 		var err error
 		if _, err = w.Write(chunk); err == nil {
@@ -176,7 +191,7 @@ func isPreambleKind(k anthropic.StreamKind) bool {
 // pumpLoop 继续 Streaming → Done/Truncated（v0.1 语义不变）。未见内容证据而
 // EOF/读错误/流内 error/前导超限 → 返回 (false, 已解析统计, 失败描述)，此刻客户端
 // 零字节、头未写出。onEvent 照常收到前导期事件（遥测旁路不缺席，且只此一次）。
-func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64, attempts int, fb *time.Duration, guard *attemptGuard) (bool, PumpResult, *windowFailure) {
+func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Response, writeTimeout time.Duration, onEvent func(sse.Event), preambleLimit int64, attempts int, fb *time.Duration, guard *attemptGuard, ka *keepalive) (bool, PumpResult, *windowFailure) {
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
 	}
@@ -240,7 +255,7 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 				exit = true
 			}
 			if exit {
-				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent, attempts, fb, guard)
+				return pumpWindowedExit(w, resp, buf, sawStop, res, writeTimeout, dec, onEvent, attempts, fb, guard, ka)
 			}
 		}
 		if rerr != nil {
@@ -269,7 +284,7 @@ func pumpWindowed(ctx context.Context, w http.ResponseWriter, resp *http.Respons
 // pumpWindowedExit 是窗口出口：写诊断头 + 写头（透传 + 剥 Content-Length）+ 放行前导原文 +
 // 交 pumpLoop 继续（前导解码器原样续流——事件与字节都不重复）。出口写客户端失败时
 // 头已发出无法重试，按泵语义记 res.Err 如实收尾。
-func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event), attempts int, fb *time.Duration, guard *attemptGuard) (bool, PumpResult, *windowFailure) {
+func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sawStop bool, res PumpResult, writeTimeout time.Duration, dec *sse.Decoder, onEvent func(sse.Event), attempts int, fb *time.Duration, guard *attemptGuard, ka *keepalive) (bool, PumpResult, *windowFailure) {
 	rc := http.NewResponseController(w)
 	setTTFTHeader(w, fbDeref(fb))
 	copyResponseHeader(w, resp, attempts, true)
@@ -292,7 +307,12 @@ func pumpWindowedExit(w http.ResponseWriter, resp *http.Response, buf []byte, sa
 		res.Err = fmt.Errorf("gateway: 写客户端失败: %w", werr)
 		return true, res, nil // 头已发出：无法重试，按泵写失败语义如实收尾
 	}
-	out := pumpLoop(w, resp.Body, writeTimeout, dec, res, sawStop, onEvent, guard)
+	// 头与前导原文均已写出：此刻起进入交付期——保活补发自此启动（ADR-0004：
+	// 前导期绝不生成；写失败路径在上方 return，不会启动）。
+	if ka != nil {
+		ka.start()
+	}
+	out := pumpLoop(w, resp.Body, writeTimeout, dec, res, sawStop, onEvent, guard, ka)
 	return true, out, nil
 }
 

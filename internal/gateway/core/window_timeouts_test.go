@@ -148,8 +148,9 @@ func TestIdleTimeoutMarksStalled(t *testing.T) {
 	<-started // 前导三帧已写、上游静默挂住
 
 	// 注册同步：此刻挂起的应为 hard + 首事件前的 ttft（已因首事件被替换、再未触发）+
-	// 首事件后的 idle = 3 个；挂上后才推进。
-	spinUntil(t, func() bool { return clk.PendingTimers() == 3 }, "idle 定时器注册")
+	// 首事件后的 idle + keepalive gap（T3.3b：头已写出即挂上，100s 未到点）= 4 个；
+	// 挂上后才推进。
+	spinUntil(t, func() bool { return clk.PendingTimers() == 4 }, "idle 定时器注册")
 	// 单次推进 150s：流式期 idle 定时器（首事件后注册）恰好在本次越过——只推进一次，
 	// 不给「推进叠加越过读间间隔」留机会。
 	clk.Advance(150 * time.Second)

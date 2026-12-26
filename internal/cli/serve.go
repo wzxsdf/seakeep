@@ -53,10 +53,12 @@ type ServeOptions struct {
 
 	// T3.3a 口径 5/6：四段超时（零值取 01 §6.3 默认）与客户端看门狗（C11 校验基准；
 	// 默认 300s——Claude Code 字节级/事件级看门狗实测值，flag 只服务其它客户端）。
+	// T3.3b 口径 4：保活补发间隔（零值取默认 100s）。
 	TTFTTimeout       time.Duration
 	StreamIdleTimeout time.Duration
 	MaxDuration       time.Duration
 	ClientWatchdog    time.Duration
+	KeepaliveGap      time.Duration
 }
 
 func (o ServeOptions) listen() string {
@@ -179,9 +181,10 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	// C11（口径 5）：网关空闲阈值必须短于客户端看门狗——否则客户端先断开、
 	// 网关的超时与重试白做。
 	timeouts := core.Timeouts{
-		TTFT:        opts.TTFTTimeout,
-		StreamIdle:  opts.StreamIdleTimeout,
-		MaxDuration: opts.MaxDuration,
+		TTFT:         opts.TTFTTimeout,
+		StreamIdle:   opts.StreamIdleTimeout,
+		MaxDuration:  opts.MaxDuration,
+		KeepaliveGap: opts.KeepaliveGap,
 	}
 	watchdog := opts.ClientWatchdog
 	if watchdog <= 0 {
@@ -485,6 +488,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&opts.StreamIdleTimeout, "stream-idle-timeout", 0, "流内两事件最大间隔（0 = 默认 150s；T3.3a）")
 	cmd.Flags().DurationVar(&opts.MaxDuration, "max-duration", 0, "单 attempt 总时长兜底（0 = 默认 30m；T3.3a）")
 	cmd.Flags().DurationVar(&opts.ClientWatchdog, "client-watchdog", 0, "客户端看门狗（C11 校验基准，0 = 默认 300s）")
+	cmd.Flags().DurationVar(&opts.KeepaliveGap, "keepalive-gap", 0, "保活补发 ping 间隔（0 = 默认 100s；T3.3b）")
 	return cmd
 }
 

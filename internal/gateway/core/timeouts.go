@@ -12,20 +12,22 @@ import (
 // Timeouts 四段超时（01 §6.3；connect 由 Transport 既有配置承载——T1.4/T1.5 先例，
 // 本结构只含流式三段）。零值段取默认；显式覆盖优先。
 type Timeouts struct {
-	TTFT        time.Duration // 请求发出到上游首个事件；<=0 取默认 120s（客户端 API_TIMEOUT_MS 默认 600s，网关必须先失败才能重试）
-	StreamIdle  time.Duration // 两个事件最大间隔（ping 也算）；<=0 取默认 150s（客户端看门狗 300s，C11）
-	MaxDuration time.Duration // 单 attempt 总时长兜底；<=0 取默认 30m
+	TTFT         time.Duration // 请求发出到上游首个事件；<=0 取默认 120s（客户端 API_TIMEOUT_MS 默认 600s，网关必须先失败才能重试）
+	StreamIdle   time.Duration // 两个事件最大间隔（ping 也算）；<=0 取默认 150s（客户端看门狗 300s，C11）
+	MaxDuration  time.Duration // 单 attempt 总时长兜底；<=0 取默认 30m
+	KeepaliveGap time.Duration // 保活补发 ping 的间隔；<=0 取默认 100s（T3.3b 口径 4：≈客户端事件级看门狗 300s 的 1/3，与 stream_idle 150s 错开——补发先于中止）
 }
 
 const (
-	defaultTTFT        = 120 * time.Second
-	defaultStreamIdle  = 150 * time.Second
-	defaultMaxDuration = 30 * time.Minute
+	defaultTTFT         = 120 * time.Second
+	defaultStreamIdle   = 150 * time.Second
+	defaultMaxDuration  = 30 * time.Minute
+	defaultKeepaliveGap = 100 * time.Second
 )
 
 // DefaultTimeouts 返回 01 §6.3 的默认值。
 func DefaultTimeouts() Timeouts {
-	return Timeouts{TTFT: defaultTTFT, StreamIdle: defaultStreamIdle, MaxDuration: defaultMaxDuration}
+	return Timeouts{TTFT: defaultTTFT, StreamIdle: defaultStreamIdle, MaxDuration: defaultMaxDuration, KeepaliveGap: defaultKeepaliveGap}
 }
 
 // fill 把零值段替换为默认（校验与看门狗都用生效值）。
@@ -38,6 +40,9 @@ func (t Timeouts) fill() Timeouts {
 	}
 	if t.MaxDuration <= 0 {
 		t.MaxDuration = defaultMaxDuration
+	}
+	if t.KeepaliveGap <= 0 {
+		t.KeepaliveGap = defaultKeepaliveGap
 	}
 	return t
 }
