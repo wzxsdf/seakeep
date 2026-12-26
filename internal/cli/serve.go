@@ -17,8 +17,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wzxsdf/seakeep/internal/gateway/circuit"
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
+	"github.com/wzxsdf/seakeep/internal/gateway/route"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/record"
@@ -40,6 +42,7 @@ const (
 type ServeOptions struct {
 	Listen        string    // 默认 defaultServeListen；只允许回环
 	Upstream      string    // 默认 defaultServeUpstream；上游地址只来自配置
+	Upstreams     []string  // T3.5b：--upstream 重复出现即池化路由（≥2 启用；按出现序主→备）
 	RecordDir     string    // 空 = 不录制
 	RecordContent bool      // 默认 false（默认不存内容；开启后内容仍经录制器脱敏）
 	DataDir       string    // 空 = 不落库（默认）；设置后事件经总线入 SQLite（T2.2）
@@ -73,6 +76,18 @@ func (o ServeOptions) upstream() string {
 		return defaultServeUpstream
 	}
 	return o.Upstream
+}
+
+// parseUpstreams 把 --upstream 的重复值解析为 URL 列表（保序；非法项由调用方
+// 决定语义——assembleServe 只按数量判断，非法 URL 在拨号时如实报错）。
+func parseUpstreams(raw []string) []*url.URL {
+	out := make([]*url.URL, 0, len(raw))
+	for _, r := range raw {
+		if u, err := url.Parse(r); err == nil && u.Host != "" {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // parseLogLevel 解析 --log-level（slog 级别名）；空取 info。
@@ -164,6 +179,13 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, nil, fmt.Errorf("serve: upstream %q 只支持 http/https", opts.upstream())
 	}
+	// T3.5b（口径 1/6）：--upstream 重复出现 ≥2 个即启用池化路由；circuit 参数不进
+	// flag（Defaults 即生产值），装配期 Validate（结构占位——未来 flag 接入同点）。
+	poolURLs := parseUpstreams(opts.Upstreams)
+	if len(poolURLs) == 1 {
+		// 单值等价于 --upstream（首个为主）
+		u = poolURLs[0]
+	}
 
 	// T3.2b / T3.3a：配置解析与校验全部前置——任何装配失败都不得留下未关闭的资源
 	//（Bus/Store 尚未创建；goleak 门实证过这条纪律）。
@@ -230,6 +252,25 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	bus.SetDropCounter(metrics.DroppedCounter())
 
 	proxy := core.NewProxy(u)
+
+	// T3.5b：装配层预建注册表并接遥测（每个粒度实例一次 WireTelemetry——
+	// gauge/counter 同步更新 + KindCircuit 事件进总线）。
+	if len(poolURLs) >= 2 {
+		if err := route.Defaults().Validate(); err != nil {
+			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
+			return nil, nil, fmt.Errorf("serve: %w", err)
+		}
+		reg := route.NewRegistry(poolURLs, route.Defaults(), nil)
+		reg.Wire = func(b *circuit.Breaker, up *url.URL, model string) {
+			circuit.WireTelemetry(b, up.Host, model, metrics, bus)
+		}
+		proxy.Upstreams = poolURLs
+		proxy.Circuit = route.Defaults()
+		proxy.Pool = reg
+	}
 
 	proxy.Timeouts = timeouts
 	proxy.RetryFactory = func() core.RetryController {
@@ -477,7 +518,7 @@ func newServeCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.Listen, "listen", defaultServeListen, "监听地址（只允许回环）")
-	cmd.Flags().StringVar(&opts.Upstream, "upstream", defaultServeUpstream, "上游 API 基址（只来自配置；凭据由客户端自带）")
+	cmd.Flags().StringArrayVar(&opts.Upstreams, "upstream", []string{defaultServeUpstream}, "上游 API 基址（可重复；≥2 个启用主备路由，按出现序优先；单值即现状语义；凭据由客户端自带）")
 	cmd.Flags().StringVar(&opts.RecordDir, "record-dir", "", "录制 JSONL 目录（缺省不录制）")
 	cmd.Flags().BoolVar(&opts.RecordContent, "record-content", false, "录制请求/响应内容（默认不存内容；内容仍经脱敏）")
 	cmd.Flags().StringVar(&opts.LogLevel, "log-level", "info", "日志级别（debug/info/warn/error；JSON 到 stderr）")

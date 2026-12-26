@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
+	"github.com/wzxsdf/seakeep/internal/gateway/route"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/sse"
 	"github.com/wzxsdf/seakeep/internal/testutil"
@@ -44,6 +47,17 @@ type Proxy struct {
 	// T3.3a：四段超时（零值取默认，Timeouts.fill）与时间注入面（nil = wallClock）。
 	Timeouts Timeouts
 	Clock    testutil.Clock
+
+	// T3.5b：上游池（口径 1）。Upstreams nil/单值 = 现状单上游语义（无熔断、契约
+	// 路径零改动）；≥2 启用路由（按序主→备）。Circuit 是池化熔断参数（装配期经
+	// route 校验；口径 6：参数不进 flag）。Pool 是装配层预建的注册表（serve 接好
+	// WireTelemetry 后注入；nil 时 core 按 Upstreams 惰性自建——库内/测试形态）。
+	Upstreams []*url.URL
+	Circuit   route.Config
+	Pool      *route.Registry
+
+	poolOnce sync.Once
+	pool     *route.Registry
 }
 
 func (p *Proxy) clockOrWall() testutil.Clock {
@@ -51,6 +65,30 @@ func (p *Proxy) clockOrWall() testutil.Clock {
 		return wallClock{}
 	}
 	return p.Clock
+}
+
+// poolOrNil 返回池化注册表：装配层预建（Pool）优先；否则按 Upstreams 惰性自建
+// （≤1 上游 = nil，单上游语义零改动——含熔断跳过，T3.5 口径 1）。
+func (p *Proxy) poolOrNil() *route.Registry {
+	if p.Pool != nil {
+		return p.Pool
+	}
+	if len(p.Upstreams) < 2 {
+		return nil
+	}
+	p.poolOnce.Do(func() {
+		p.pool = route.NewRegistry(p.Upstreams, p.Circuit, p.clockOrWall())
+	})
+	return p.pool
+}
+
+// recordAttempt 把一次 attempt 的结果类喂给对应粒度的熔断器（口径 2：只有
+// Transient/Capacity 计失败；nil 池 = 单上游语义，零操作）。
+func (p *Proxy) recordAttempt(pool *route.Registry, up *url.URL, model string, class anthropic.Class) {
+	if pool == nil {
+		return
+	}
+	pool.Breaker(up, model).Record(class)
 }
 
 // DefaultPreambleLimit 是前导缓冲上限默认值：1 MiB。合法前导（message_start、ping）
@@ -112,6 +150,17 @@ type RequestInfo struct {
 	// 与 Truncated 的分界：上游 EOF = truncated；网关超时 = stalled。经事件与日志
 	// 承载（拍板口径 3：不进库列，无迁移）。
 	Stalled bool
+
+	// T3.5b：每个 attempt 的路由记录（验收 4；不进库列——Stalled 同款）。仅池化
+	// 启用时承载（口径 1：单上游语义零改动）；封顶 8 条（=retry 上限）。
+	Routes []AttemptRoute
+}
+
+// AttemptRoute 是一个 attempt 的路由记录：Upstream 为上游 host（host:port），
+// Reason 取 route.Reason 小集合（primary/failover_open/failover_probe/all_open）。
+type AttemptRoute struct {
+	Upstream string
+	Reason   string
 }
 
 // NewProxy 装配代理：上游地址只来自配置，请求中任何字段都不能影响目标 URL
@@ -182,7 +231,8 @@ type hookState struct {
 	// T3.2b：重试观测（交付时回填；与 fb/facts 同归属——最终交付 attempt 的事实）。
 	attempts    int
 	retryWaitMS int64
-	stalled     bool // T3.3a：网关超时中止（交付 attempt 的 PumpResult.Stalled）
+	stalled     bool           // T3.3a：网关超时中止（交付 attempt 的 PumpResult.Stalled）
+	routes      []AttemptRoute // T3.5b：逐 attempt 路由（封顶 8，池化启用才承载）
 }
 
 // fire 组装 RequestInfo 并回调。每请求恰一次（ServeHTTP 保证单调用点）。
@@ -215,6 +265,7 @@ func (hs *hookState) fire(p *Proxy) {
 	info.DurationMS = time.Since(hs.start).Milliseconds()
 	info.Attempts, info.RetryWaitMS = hs.attempts, hs.retryWaitMS
 	info.Stalled = hs.stalled
+	info.Routes = hs.routes
 	p.OnRequestDone(info)
 }
 
@@ -255,6 +306,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	// 未交付的 attempt 与前导期绝不生成（ADR-0004）。
 	ka := newKeepalive(w, p.Timeouts.KeepaliveGap, p.clockOrWall(), p.writeTimeout())
 
+	model := req.Meta.Model // 熔断粒度键的模型半边（01 §6.5：上游 × 模型）
 	attemptNo := 0
 	var waitTotal int64
 	for {
@@ -262,10 +314,56 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// 每个 attempt 一个看门狗（T3.3a）：ttft/stream_idle/max_duration 到点 cancel
 		// actx 使阻塞 Read 立即返回；defer 不可用于循环体——每条退出路径显式 cancelGuard。
 		guard, actx, cancelGuard := newAttemptGuard(r.Context(), p.Timeouts, p.clockOrWall())
-		resp, err := p.attempt(actx, req)
+		// T3.5b：池化路由——attempt 头部选上游（主优先、跳过 open；验收 1/2）。
+		// nil 池（≤1 上游）零改动：up 恒为配置主上游，后续 recordAttempt 全空操作。
+		up := p.Upstream
+		pool := p.poolOrNil()
+		if pool != nil {
+			u, reason, perr := pool.Pick(model)
+			if perr != nil {
+				// 全开（口径 5）：503 + Retry-After（min hint 整秒向上取整）+ x-should-retry
+				cancelGuard()
+				var eo *route.ErrAllOpen
+				ra := 0
+				if errors.As(perr, &eo) {
+					ra = int(math.Ceil(eo.RetryAfter.Seconds()))
+				}
+				if hs != nil {
+					hs.appendRoute("", "all_open")
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(ra))
+				writeGatewayError(w, http.StatusServiceUnavailable, "api_error",
+					"全部上游熔断打开（池内无可服务上游）", true)
+				return
+			}
+			up = u
+			if hs != nil {
+				hs.appendRoute(u.Host, string(reason))
+			}
+			// Allow：Pick 到 Allow 的竞态窗口在此落定（半开探测恰一次名额）。
+			// nit-1 契约的「放行」点：自此每个退出路径恰一次 Record（见各分支）。
+			if err := pool.Breaker(u, model).Allow(); err != nil {
+				// Pick 后瞬间变 open：本 attempt 未触上游，按 Transient 交决策层。
+				p.recordAttempt(pool, u, model, anthropic.ClassTransient)
+				if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
+					cancelGuard()
+					continue
+				}
+				cancelGuard()
+				if hs != nil {
+					hs.err = fmt.Errorf("gateway: 上游熔断打开: %w", err)
+					hs.attempts, hs.retryWaitMS = attemptNo, waitTotal
+				}
+				writeGatewayError(w, http.StatusBadGateway, "api_error",
+					fmt.Sprintf("上游熔断打开：%v", err), true)
+				return
+			}
+		}
+		resp, err := p.attempt(actx, req, up)
 		if err != nil {
 			// 传输失败：从未向客户端写过任何字节。看门狗触发（如 ttft）时如实命名。
 			err = guardNamedErr(guard, err)
+			p.recordAttempt(pool, up, model, retry.FactsFromResponse(0, nil, nil, time.Now()).Class)
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 				cancelGuard()
 				continue
@@ -318,6 +416,13 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 				if p.OnPumpDone != nil {
 					p.OnPumpDone(res)
 				}
+				// 交付 attempt 的熔断记账（口径 2）：干净交付=None；流断了/被中止=
+				// 上游不健康的证据 → Transient（喂给后续请求的 failover 决策）。
+				cls := anthropic.ClassNone
+				if res.Err != nil || res.Stalled || res.Truncated {
+					cls = anthropic.ClassTransient
+				}
+				p.recordAttempt(pool, up, model, cls)
 				return
 			}
 			// 窗口内失败：客户端零字节。归还连接后交决策器。
@@ -330,6 +435,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 					// unknown → Fatal 不重试（保守透传）。
 					f = retry.Facts{Class: anthropic.StreamErrorClass(wfail.errType)}
 				}
+				p.recordAttempt(pool, up, model, f.Class)
 				if retryWindow(rc, r.Context(), f, &waitTotal) {
 					cancelGuard()
 					continue
@@ -365,6 +471,8 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			}
 			cancelGuard()
 			if wfail.kind == windowAbort {
+				// 前导超限是网关侧限制：Fatal 不计熔断失败（口径 2）。
+				p.recordAttempt(pool, up, model, anthropic.ClassFatal)
 				writeGatewayError(w, http.StatusBadGateway, "api_error",
 					fmt.Sprintf("上游前导超过 %d 字节缓冲上限", p.preambleLimit()), false)
 				return
@@ -381,6 +489,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		if rerr != nil && !errors.Is(rerr, errNonStreamTooLarge) {
 			// 读失败：同传输失败，可重试（非流式的响应头超时由 Transport 既有
 			// ResponseHeaderTimeout 承载——T1.5 先例，本任务不重复建）。
+			p.recordAttempt(pool, up, model, retry.FactsFromResponse(0, nil, nil, time.Now()).Class)
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 				continue
 			}
@@ -393,6 +502,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			return
 		}
 		if rerr != nil { // errNonStreamTooLarge：中止（现状语义，不可重试）
+			p.recordAttempt(pool, up, model, anthropic.ClassFatal) // 网关侧限制，不计熔断失败
 			if hs != nil {
 				hs.err = rerr
 			}
@@ -401,11 +511,17 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			return
 		}
 		if resp.StatusCode >= 400 {
-			if retryWindow(rc, r.Context(), retry.FactsFromResponse(resp.StatusCode, resp.Header, body, time.Now()), &waitTotal) {
+			f := retry.FactsFromResponse(resp.StatusCode, resp.Header, body, time.Now())
+			p.recordAttempt(pool, up, model, f.Class)
+			if retryWindow(rc, r.Context(), f, &waitTotal) {
 				continue
 			}
 		}
 		// 交付：成功 / 耗尽 / 不可重试——原样（C7 在耗尽分支同样成立）。
+		// ≥400 已在决策出口记账——交付出口只补「成功交付」的 total（防双记账）。
+		if resp.StatusCode < 400 {
+			p.recordAttempt(pool, up, model, anthropic.ClassNone)
+		}
 		n, werr := deliverBuffered(w, resp, body, attemptNo)
 		if hs != nil {
 			hs.status = resp.StatusCode
@@ -419,6 +535,14 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		_ = werr // 非流式写客户端失败不进 Err（审查 minor-2）：头已发出，客户端视角是断流
 		return
 	}
+}
+
+// appendRoute 记一条 attempt 路由（封顶 8 = retry 上限；池化启用才调用）。
+func (hs *hookState) appendRoute(up, reason string) {
+	if len(hs.routes) >= 8 {
+		return
+	}
+	hs.routes = append(hs.routes, AttemptRoute{Upstream: up, Reason: reason})
 }
 
 // retryWindow 统一「决策 + 等待 + 计数」（nit-1：nil 守卫只在这一处，各调用点风格统一）。
@@ -590,8 +714,8 @@ func deliverBuffered(w http.ResponseWriter, resp *http.Response, body []byte, at
 
 // attempt 发起单次上游请求。T1.4 只有这一次调用；attempt 循环在 T3.x 接管时，
 // 这里已经是「同一份字节、可重放」的形态。
-func (p *Proxy) attempt(ctx context.Context, req *Request) (*http.Response, error) {
-	out, err := buildUpstreamRequest(ctx, p, req)
+func (p *Proxy) attempt(ctx context.Context, req *Request, up *url.URL) (*http.Response, error) {
+	out, err := buildUpstreamRequestTo(ctx, p, up, req)
 	if err != nil {
 		return nil, err
 	}
@@ -602,12 +726,18 @@ func (p *Proxy) attempt(ctx context.Context, req *Request) (*http.Response, erro
 // Host 换成上游、去逐跳头、Accept-Encoding 改写为 identity（§6.1：它不在
 // 「必须原样转发」清单内，改写是为了 T1.5 泵能看到未压缩字节）。
 func buildUpstreamRequest(ctx context.Context, p *Proxy, snap *Request) (*http.Request, error) {
-	u := *p.Upstream // 复制值：绝不改写配置里的原对象
+	return buildUpstreamRequestTo(ctx, p, p.Upstream, snap)
+}
+
+// buildUpstreamRequestTo 与 buildUpstreamRequest 同构，上游地址由调用方给出
+// （T3.5b 池化：每个 attempt 的上游来自 Pick）。
+func buildUpstreamRequestTo(ctx context.Context, p *Proxy, up *url.URL, snap *Request) (*http.Request, error) {
+	u := *up // 复制值：绝不改写配置里的原对象
 	// 路径的两种形式都要设置：解码形式进 Path，转义形式进 RawPath（审查 major-1）——
 	// 只设 Path 会把快照里的 %2F 再转义一次成 %252F；RawPath 是 Path 的合法编码时
 	// u.String() 原样使用它，转义形式逐字节保留。
-	u.Path = joinPath(p.Upstream.Path, snap.Path)
-	u.RawPath = joinPath(p.Upstream.EscapedPath(), snap.RawPath)
+	u.Path = joinPath(up.Path, snap.Path)
+	u.RawPath = joinPath(up.EscapedPath(), snap.RawPath)
 	u.RawQuery = snap.RawQuery
 	out, err := http.NewRequestWithContext(ctx, snap.Method, u.String(), bytes.NewReader(snap.Body))
 	if err != nil {

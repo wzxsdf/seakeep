@@ -3,11 +3,9 @@ package core
 import (
 	"bytes"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,18 +70,6 @@ func newPoolProxy(t *testing.T, primaryUp, backupUp *httptest.Server, clk *testu
 	return ts
 }
 
-// deadAddr 返回一个立即拒绝连接的地址（监听后立刻关闭）。
-func deadAddr(t *testing.T) *url.URL {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return &url.URL{Scheme: "http", Host: addr}
-}
-
 func poolPost(t *testing.T, tsURL string) (int, []byte, http.Header) {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -132,8 +118,9 @@ func TestPoolFailsOverTransparently(t *testing.T) {
 	if len(ri.Routes) != 1 {
 		t.Fatalf("Routes = %v, want 恰一条（单 attempt）", ri.Routes)
 	}
-	if ri.Routes[0].Upstream != primaryUp.URL || ri.Routes[0].Reason != "failover_open" {
-		t.Fatalf("Routes[0] = %+v, want {主, failover_open}", ri.Routes[0])
+	backupHost, _ := url.Parse(backupUp.URL)
+	if ri.Routes[0].Upstream != backupHost.Host || ri.Routes[0].Reason != "failover_open" {
+		t.Fatalf("Routes[0] = %+v, want {备 %s, failover_open}（记录的是被选中的上游）", ri.Routes[0], backupHost.Host)
 	}
 }
 
@@ -168,7 +155,8 @@ func TestPoolRecoverySwitchesBack(t *testing.T) {
 		}
 	}
 	ri := info.Load().(RequestInfo)
-	if ri.Routes[0].Upstream != primaryUp.URL || ri.Routes[0].Reason != "primary" {
+	primaryHost2, _ := url.Parse(primaryUp.URL)
+	if ri.Routes[0].Upstream != primaryHost2.Host || ri.Routes[0].Reason != "primary" {
 		t.Fatalf("回主请求 Routes[0] = %+v, want {主, primary}", ri.Routes[0])
 	}
 	// 3 探测全成 → closed；仍回主
@@ -232,5 +220,61 @@ func TestSingleUpstreamLeavesRoutesEmpty(t *testing.T) {
 	}
 	if ri := info.Load().(RequestInfo); len(ri.Routes) != 0 {
 		t.Fatalf("单上游 Routes 应为空, got %v", ri.Routes)
+	}
+}
+
+// 异常交付喂熔断（验收 1 的另一半）：主上游交付头+三帧后静默 → stream_idle 中止
+// （stalled）→ Transient 计入窗口；MinRequests 次后主开门 → 后续请求切备拿**完整**流。
+// 这条测试钉住「交付出口的记账把 stalled/truncated 视为上游不健康证据」——
+// 若异常交付被记成 None（假成功），主永不开门、请求永远吃截断流。
+func TestPoolStalledFeedsFailover(t *testing.T) {
+	started := make(chan struct{})
+	primaryUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, f := range poolSuccess[:3] {
+			_, _ = w.Write(f)
+		}
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		close(started)
+		<-r.Context().Done() // 之后静默——idle 看门狗中止（stalled）
+	}))
+	t.Cleanup(func() { primaryUp.Close() })
+	backupHealth := &atomic.Bool{}
+	backupHealth.Store(true)
+	backupUp := httptest.NewServer(poolStreamHandler(backupHealth))
+	t.Cleanup(func() { backupUp.Close() })
+
+	p := NewProxy(mustURL(t, backupUp.URL))
+	p.Upstreams = []*url.URL{mustURL(t, primaryUp.URL), mustURL(t, backupUp.URL)}
+	cfg := route.Defaults()
+	cfg.Circuit.MinRequests = 4
+	p.Circuit = cfg
+	p.Timeouts = DefaultTimeouts()
+	p.Timeouts.StreamIdle = 300 * time.Millisecond // 真实时钟：300ms 静默即中止
+	ts := httptest.NewServer(p)
+	t.Cleanup(func() { ts.Close() })
+
+	for i := 0; i < 4; i++ {
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Post(ts.URL+"/v1/messages", "application/json", strings.NewReader(poolBody))
+		if err != nil {
+			t.Fatalf("stalled 学习期第 %d 个请求: %v", i+1, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	// 第 5 个：主已开门 → 切备 → 完整流（含 message_stop）
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(ts.URL+"/v1/messages", "application/json", strings.NewReader(poolBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if !bytes.Contains(body, []byte("message_stop")) {
+		t.Fatalf("切备请求应拿到完整流（含 message_stop）——若仍走主则异常交付未被记账: len=%d", len(body))
 	}
 }
