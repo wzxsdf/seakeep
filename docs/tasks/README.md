@@ -29,7 +29,7 @@
 | T3.1 | done | 2026-12-22 | 重试器与退避（[PR #27](https://github.com/wzxsdf/seakeep/pull/27) → `cc9a276`；审查 Approve——五变异全抓、分类器复用协议层的架构出入获认可） |
 | T3.2 | done | 2026-12-23 | a 段（[PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c`）+ b 段（[PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`）双 Approve 合并；验收 4（真实 Claude Code 前导断连）由人执行挂账（见 [T3.2.md](T3.2.md)） |
 | T3.3 | done | 2026-12-27 | a 段（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`）+ b 段（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`）双 Approve 合并；验收 3 真实客户端形态由人择机执行挂账（见 [T3.3.md](T3.3.md)） |
-| T3.4 | drafted | 2026-12-27 | 熔断器任务包已代笔（[T3.4.md](T3.4.md)），待人批准——批准前不写代码 |
+| T3.4 | in-review | 2026-12-27 | 熔断器（[PR #33](https://github.com/wzxsdf/seakeep/pull/33)）——红 `33de4d6` → 绿 `dfc4e40`，五项验收全落；见 [T3.4.md](T3.4.md) |
 | T3.5– | planned | — | M3 按序推进（依赖 T3.4） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
