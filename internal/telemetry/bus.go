@@ -15,6 +15,10 @@ type Kind string
 // KindRequestDone 是一次请求收尾（无论成败）。v0.2 中每个上游请求恰产生一个。
 const KindRequestDone Kind = "request_done"
 
+// KindCircuit 是一次熔断状态转移（T3.4，01 §7 事件清单「每次熔断转移」）。
+// 粒度（上游 × 模型）在 Upstream/Model 字段——高基数进事件、绝不进指标标签。
+const KindCircuit Kind = "circuit"
+
 // Event 是总线上的一个遥测事件（设计 §5 统一事件模型的首批落地）。
 // **元数据专列，没有正文**：总线内存必须有界（请求/响应体可达 32 MiB/条，进队列
 // 等于无界内存），且「默认不存内容」（AGENTS 不可协商项 4）的防线不因遥测松动。
@@ -45,6 +49,12 @@ type Event struct {
 	Attempts        int           // T3.2b：总尝试数（含失败 attempt，≥1）；零值按 1 计（旧生产者兼容）
 	RetryWaitMS     int64         // T3.2b：各次重试决策等待之和（进入等待即计）
 	Err             string        // 网关侧错误摘要（网关自身生成的消息，不含密钥）；正常收尾为空
+
+	// T3.4 熔断转移（KindCircuit 专用）：Upstream/Model 高基数进字段不进标签。
+	Upstream         string
+	CircuitFrom      string // State.String()：closed/open/half_open
+	CircuitTo        string
+	CircuitOpenForMS int64 // to=open 时为本次打开时长；其余转移 0
 
 	// 关联键（设计 §8.2，T2.4a）：全部空串语义——取不到就是空。高基数，与 Model
 	// 同一纪律：进日志与存储按行存取，绝不进指标标签。装配层（serve）封顶 256 字节；

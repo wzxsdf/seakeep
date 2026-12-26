@@ -38,7 +38,8 @@ var (
 	retryWaitBucketsMs = []float64{100, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000, 120000}
 )
 
-// Metrics 是 serve 的指标集：七个 seakeep_* 指标（02 §T2.1 清单）+ Handler。
+// Metrics 是 serve 的指标集：T2.1 的七个 seakeep_* 指标 + T3.4 的两个熔断聚合
+// 指标 + Handler。
 type Metrics struct {
 	reg       *prometheus.Registry
 	requests  *prometheus.CounterVec // {code, stream}
@@ -49,6 +50,9 @@ type Metrics struct {
 	truncated prometheus.Counter
 	tokens    *prometheus.CounterVec // {kind}
 	dropped   prometheus.Counter
+
+	circuitOpen     prometheus.Gauge   // 打开中的熔断器个数（聚合，无标签）
+	circuitRejected prometheus.Counter // 熔断拒流计数（无标签）
 }
 
 // NewMetrics 构造并注册全部指标（自带 Registry）。
@@ -91,10 +95,25 @@ func NewMetrics() *Metrics {
 			Name: "seakeep_bus_dropped_total",
 			Help: "事件总线因队列满或已关闭而丢弃的事件数（遥测不阻塞请求的代价，验收 1）",
 		}),
+		circuitOpen: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "seakeep_circuit_open",
+			Help: "当前处于打开态（拒流）的熔断器个数；粒度（上游×模型）聚合计——细节走 KindCircuit 事件",
+		}),
+		circuitRejected: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_circuit_rejected_total",
+			Help: "熔断拒流请求数（open 冷却期与半开名额耗尽的快速失败，未触上游）",
+		}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait)
+	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait, m.circuitOpen, m.circuitRejected)
 	return m
 }
+
+// CircuitOpen 返回 seakeep_circuit_open gauge——熔断转移回调同步更新（不经总线：
+// 总线会丢弃，指标必须准）；接线见 gateway/circuit.WireTelemetry。
+func (m *Metrics) CircuitOpen() prometheus.Gauge { return m.circuitOpen }
+
+// CircuitRejected 返回 seakeep_circuit_rejected_total counter（同上）。
+func (m *Metrics) CircuitRejected() prometheus.Counter { return m.circuitRejected }
 
 // Handler 返回 /metrics 的处理器（文本格式，可被标准 Prometheus 解析）。
 func (m *Metrics) Handler() http.Handler {
