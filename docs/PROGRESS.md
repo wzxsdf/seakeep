@@ -81,7 +81,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    （长思考不被客户端看门狗切断）——费用你确认；脚本已备好（启动指令 (d)）→ 实现/后续会话取数回填
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) /
-   [#25](https://github.com/wzxsdf/seakeep/issues/25)（配置校验 nit-2）小 PR 留人定。
+   [#32](https://github.com/wzxsdf/seakeep/issues/32)（配置校验 nit-2）小 PR 留人定。
 
 ### 启动指令（当前任务：M3 T3.4 熔断器——任务包代笔待批准）
 
