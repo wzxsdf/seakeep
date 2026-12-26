@@ -28,7 +28,7 @@
 | T2.5 | done | 2026-12-21 | 缓存健康 a 段（PR #25 → `c9b3ba5`）+ b 段 TTL 提示（PR #26 → `dc8aa1c`）；M2 出口复核 + tag `v0.2`（2026-12-22）；验收 1 真实会话挂账由人执行 |
 | T3.1 | done | 2026-12-22 | 重试器与退避（[PR #27](https://github.com/wzxsdf/seakeep/pull/27) → `cc9a276`；审查 Approve——五变异全抓、分类器复用协议层的架构出入获认可） |
 | T3.2 | done | 2026-12-23 | a 段（[PR #28](https://github.com/wzxsdf/seakeep/pull/28) → `6b61d3c`）+ b 段（[PR #29](https://github.com/wzxsdf/seakeep/pull/29) → `7105db8`）双 Approve 合并；验收 4（真实 Claude Code 前导断连）由人执行挂账（见 [T3.2.md](T3.2.md)） |
-| T3.3 | implementing | 2026-12-23 | a 段（[PR #30](https://github.com/wzxsdf/seakeep/pull/30)）in review——CI 四门绿；b 段（keepalive）待 a 合并后开工（见 [T3.3.md](T3.3.md)） |
+| T3.3 | implementing | 2026-12-27 | a 段（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`，merge，审查 Approve）已合并；b 段（keepalive 补发 ping）进行中——分支 t/T3.3-keepalive（见 [T3.3.md](T3.3.md)） |
 | T3.4– | planned | — | M3 按序推进（依赖 T3.3） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
