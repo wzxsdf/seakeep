@@ -294,8 +294,10 @@ func TestServe_CommandFlags(t *testing.T) {
 		t.Fatalf("找不到 serve 子命令: %v", err)
 	}
 	for name, want := range map[string]string{
-		"listen":         "127.0.0.1:8787",
-		"upstream":       "https://api.anthropic.com",
+		"listen": "127.0.0.1:8787",
+		// T3.5b：--upstream 变为可重复（StringArray）——默认值仍是官方 API，
+		// pflag 的数组形态把它渲染成 "[...]"（§8.3 已披露的唯一既有测试改动）。
+		"upstream":       "[https://api.anthropic.com]",
 		"record-dir":     "",
 		"record-content": "false",
 	} {
