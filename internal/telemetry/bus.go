@@ -19,6 +19,10 @@ const KindRequestDone Kind = "request_done"
 // 粒度（上游 × 模型）在 Upstream/Model 字段——高基数进事件、绝不进指标标签。
 const KindCircuit Kind = "circuit"
 
+// KindRateLimit 是一次限流拒绝（T3.6b，01 §7 事件清单）。来源（admission/rpm/tpm）
+// 在 RateLimitKind 字段、桶的上游在 Upstream 字段——均不进指标标签（T3.4 纪律）。
+const KindRateLimit Kind = "rate_limit"
+
 // Event 是总线上的一个遥测事件（设计 §5 统一事件模型的首批落地）。
 // **元数据专列，没有正文**：总线内存必须有界（请求/响应体可达 32 MiB/条，进队列
 // 等于无界内存），且「默认不存内容」（AGENTS 不可协商项 4）的防线不因遥测松动。
@@ -55,6 +59,9 @@ type Event struct {
 	CircuitFrom      string // State.String()：closed/open/half_open
 	CircuitTo        string
 	CircuitOpenForMS int64 // to=open 时为本次打开时长；其余转移 0
+
+	// T3.6b 限流拒绝（KindRateLimit 专用）：Upstream 复用上列字段；来源固定小集合。
+	RateLimitKind string // admission（并发准入排队超时）/ rpm / tpm
 
 	// 关联键（设计 §8.2，T2.4a）：全部空串语义——取不到就是空。高基数，与 Model
 	// 同一纪律：进日志与存储按行存取，绝不进指标标签。装配层（serve）封顶 256 字节；

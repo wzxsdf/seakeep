@@ -19,6 +19,7 @@ import (
 
 	"github.com/wzxsdf/seakeep/internal/gateway/circuit"
 	"github.com/wzxsdf/seakeep/internal/gateway/core"
+	"github.com/wzxsdf/seakeep/internal/gateway/ratelimit"
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/gateway/route"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
@@ -62,6 +63,13 @@ type ServeOptions struct {
 	MaxDuration       time.Duration
 	ClientWatchdog    time.Duration
 	KeepaliveGap      time.Duration
+
+	// T3.6b 口径 6：准入与限流（默认全 0 = 不启用 = 现状零改动；排队超时取
+	// ratelimit.Defaults() 的 10s，不进 flag——配置治理 #32 一并考虑）。
+	MaxInflight        int
+	PerSessionInflight int
+	RPM                int
+	TPM                int
 }
 
 func (o ServeOptions) listen() string {
@@ -270,6 +278,46 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 		proxy.Upstreams = poolURLs
 		proxy.Circuit = route.Defaults()
 		proxy.Pool = reg
+	}
+
+	// T3.6b：准入与限流装配（口径 6）。默认全 0 = 组件全 nil = 现状零改动；
+	// 非法值装配期显式失败（负值 / per-session > max-inflight——ratelimit.Validate）。
+	// 会话键复用 T2.4a 三级回退（同一条链一个事实源）；拒绝观测接 counter+事件。
+	if opts.MaxInflight != 0 || opts.PerSessionInflight != 0 || opts.RPM != 0 || opts.TPM != 0 {
+		rlCfg := ratelimit.Config{
+			MaxInflight:        opts.MaxInflight,
+			PerSessionInflight: opts.PerSessionInflight,
+			QueueTimeout:       ratelimit.Defaults().QueueTimeout,
+			RPM:                opts.RPM,
+			TPM:                opts.TPM,
+		}
+		if err := rlCfg.Validate(); err != nil {
+			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
+			return nil, nil, fmt.Errorf("serve: %w", err)
+		}
+		proxy.Admitter = ratelimit.NewLimiter(rlCfg, nil)
+		if opts.RPM > 0 {
+			proxy.RPMLimiter = ratelimit.NewRPMLimiter(opts.RPM, nil)
+		}
+		if opts.TPM > 0 {
+			proxy.TPMLedger = ratelimit.NewTPMLedger(opts.TPM, nil)
+		}
+		proxy.SessionKeyFunc = func(h http.Header, meta anthropic.RequestMeta) string {
+			id, _ := resolveSessionFrom(h, meta)
+			return id
+		}
+		proxy.OnRateLimited = func(kind, upstream string) {
+			metrics.RateLimitRejected().Inc()
+			bus.Publish(telemetry.Event{
+				Kind:          telemetry.KindRateLimit,
+				Time:          time.Now(),
+				Upstream:      upstream,
+				RateLimitKind: kind,
+			})
+		}
 	}
 
 	proxy.Timeouts = timeouts
@@ -495,13 +543,19 @@ func capToolResultIDs(ids []string) []string {
 // 录制 JSONL 的 session_id 仍只认请求头（record 包零改动）——两个数据面的口径
 // 暂不一致，任务包非目标，M4 前统一。
 func resolveSession(info core.RequestInfo) (id, source string) {
-	if v := info.Header.Get("X-Claude-Code-Session-Id"); v != "" {
+	return resolveSessionFrom(info.Header, info.Meta)
+}
+
+// resolveSessionFrom 是三级回退的纯函数形态（T3.6b：dispatch 前的每会话分桶同用
+// 此链——一条回退链一个事实源）。
+func resolveSessionFrom(header http.Header, meta anthropic.RequestMeta) (id, source string) {
+	if v := header.Get("X-Claude-Code-Session-Id"); v != "" {
 		return v, telemetry.SessionSourceHeader
 	}
-	if info.Meta.SessionID != "" {
-		return info.Meta.SessionID, telemetry.SessionSourceMetadataSessionID
+	if meta.SessionID != "" {
+		return meta.SessionID, telemetry.SessionSourceMetadataSessionID
 	}
-	if v := anthropic.SessionIDFromUserID(info.Meta.UserID); v != "" {
+	if v := anthropic.SessionIDFromUserID(meta.UserID); v != "" {
 		return v, telemetry.SessionSourceMetadataUserID
 	}
 	return "", ""
@@ -530,6 +584,10 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&opts.MaxDuration, "max-duration", 0, "单 attempt 总时长兜底（0 = 默认 30m；T3.3a）")
 	cmd.Flags().DurationVar(&opts.ClientWatchdog, "client-watchdog", 0, "客户端看门狗（C11 校验基准，0 = 默认 300s）")
 	cmd.Flags().DurationVar(&opts.KeepaliveGap, "keepalive-gap", 0, "保活补发 ping 间隔（0 = 默认 100s；T3.3b）")
+	cmd.Flags().IntVar(&opts.MaxInflight, "max-inflight", 0, "全局并发上限（0 = 不启用；排队超时 10s 返回 429；T3.6b）")
+	cmd.Flags().IntVar(&opts.PerSessionInflight, "per-session-inflight", 0, "每会话并发上限（0 = 不启用；防单 Agent 饿死其它 Agent；T3.6b）")
+	cmd.Flags().IntVar(&opts.RPM, "rpm", 0, "每上游×密钥每分钟请求数（0 = 不启用；令牌桶；T3.6b）")
+	cmd.Flags().IntVar(&opts.TPM, "tpm", 0, "每上游每分钟 token 预算（0 = 不启用；预扣-结算冲正；T3.6b）")
 	return cmd
 }
 
