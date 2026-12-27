@@ -40,16 +40,22 @@ func mustAcquire(t *testing.T, l *Limiter, session string) func() {
 	return rel
 }
 
-// asyncAcquire 在独立 goroutine 获取，结果经通道回收（等待方不阻塞测试主线程）。
-func asyncAcquire(l *Limiter, session string) (<-chan func(), <-chan error) {
-	relCh := make(chan func(), 1)
-	errCh := make(chan error, 1)
+// acquireResult 异步获取的回传载体——单通道（审查 major-1：双通道无条件各发一值
+// 会让成功路径的 relCh 与 errCh 同时 ready，三路 select 随机选中 err 侧 → -race 下
+// 非确定性红，违反 AGENTS 确定性硬规则）。
+type acquireResult struct {
+	rel func()
+	err error
+}
+
+// asyncAcquire 在独立 goroutine 获取，结果经单通道回收（等待方不阻塞测试主线程）。
+func asyncAcquire(l *Limiter, session string) <-chan acquireResult {
+	ch := make(chan acquireResult, 1)
 	go func() {
 		rel, err := l.Acquire(context.Background(), session)
-		relCh <- rel
-		errCh <- err
+		ch <- acquireResult{rel: rel, err: err}
 	}()
-	return relCh, errCh
+	return ch
 }
 
 // waitTimerRegistered 等待被测方已注册排队定时器（FakeClock 同步点——否则主测试的
@@ -75,13 +81,14 @@ func TestLimiterGlobalCap(t *testing.T) {
 	r2 := mustAcquire(t, l, "s")
 
 	// 第三个并发：全局满 → 排队；超时（FakeClock 推进 10s）→ ErrQueueTimeout。
-	relCh, errCh := asyncAcquire(l, "s")
+	resCh := asyncAcquire(l, "s")
 	waitTimerRegistered(t, clk)
 	clk.Advance(10 * time.Second)
-	if err := <-errCh; !errors.Is(err, ErrQueueTimeout) {
-		t.Fatalf("全局满排队超时 err = %v, want ErrQueueTimeout", err)
+	res := <-resCh
+	if !errors.Is(res.err, ErrQueueTimeout) {
+		t.Fatalf("全局满排队超时 err = %v, want ErrQueueTimeout", res.err)
 	}
-	if rel := <-relCh; rel != nil {
+	if res.rel != nil {
 		t.Fatal("超时失败不得返回 release（release 非 nil）")
 	}
 
@@ -110,10 +117,10 @@ func TestLimiterPerSessionIsolation(t *testing.T) {
 	rb := mustAcquire(t, l, "session-b")
 
 	// 会话 a 的第二个并发：会话层满 → 排队超时。
-	_, errCh := asyncAcquire(l, "session-a")
+	resCh := asyncAcquire(l, "session-a")
 	waitTimerRegistered(t, clk)
 	clk.Advance(10 * time.Second)
-	if err := <-errCh; !errors.Is(err, ErrQueueTimeout) {
+	if err := (<-resCh).err; !errors.Is(err, ErrQueueTimeout) {
 		t.Fatalf("会话满排队超时 err = %v, want ErrQueueTimeout", err)
 	}
 	ra()
@@ -128,24 +135,25 @@ func TestLimiterRollbackOnSessionFull(t *testing.T) {
 	ra := mustAcquire(t, l, "a") // 全局 1/2、会话 a 1/1
 
 	// 会话 a 第二请求：全局有空位（会取走 2/2）但会话层满 → 排队超时。
-	_, errCh := asyncAcquire(l, "a")
+	resCh := asyncAcquire(l, "a")
 	waitTimerRegistered(t, clk)
 	clk.Advance(10 * time.Second)
-	if err := <-errCh; !errors.Is(err, ErrQueueTimeout) {
+	if err := (<-resCh).err; !errors.Is(err, ErrQueueTimeout) {
 		t.Fatalf("会话满排队超时 err = %v, want ErrQueueTimeout", err)
 	}
 
 	// 关键断言：失败后全局名额必须完好——会话 b 立即成功（若全局槽未回滚则 2/2
 	// 满会被卡死）。有界等待：回滚若破，1s 内无结果即红，不挂死测试。
-	relCh2, errCh2 := asyncAcquire(l, "b")
+	resCh2 := asyncAcquire(l, "b")
 	select {
-	case rel := <-relCh2:
-		if rel == nil {
+	case res := <-resCh2:
+		if res.err != nil {
+			t.Fatalf("回滚后会话 b 应立即获得名额: err=%v（全局槽疑似未回滚）", res.err)
+		}
+		if res.rel == nil {
 			t.Fatal("回滚后会话 b 应获得名额（release 非 nil）")
 		}
-		rel()
-	case err := <-errCh2:
-		t.Fatalf("回滚后会话 b 应立即获得名额: err=%v（全局槽疑似未回滚）", err)
+		res.rel()
 	case <-time.After(1 * time.Second):
 		t.Fatal("1s 内未获得名额——全局槽疑似未回滚（回滚空转变异应在此红）")
 	}
@@ -159,16 +167,17 @@ func TestLimiterQueueWakesOnRelease(t *testing.T) {
 	l := NewLimiter(Config{MaxInflight: 1, QueueTimeout: 10 * time.Second}, clk)
 	r1 := mustAcquire(t, l, "s")
 
-	relCh, errCh := asyncAcquire(l, "s")
+	resCh := asyncAcquire(l, "s")
 	waitTimerRegistered(t, clk)
 	r1() // 释放 → 排队者获得
 	select {
-	case rel := <-relCh:
-		if rel == nil {
+	case res := <-resCh:
+		if res.err != nil {
+			t.Fatalf("释放后排队者 err = %v, want nil", res.err)
+		}
+		if res.rel == nil {
 			t.Fatal("释放后排队者应获得名额（release 非 nil）")
 		}
-	case err := <-errCh:
-		t.Fatalf("释放后排队者 err = %v, want nil", err)
 	case <-time.After(1 * time.Second):
 		t.Fatal("1s 内未唤醒——释放唤醒机制破")
 	}
