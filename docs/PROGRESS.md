@@ -7,9 +7,14 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-27（**T3.6a ✅ done——[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`（merge；审查 Request changes——算法面全过、数字纪律七组声明全逐字被评「本系列最佳」、三变异全红逐字、四相冒烟复现；major-1 非确定性测试 `asyncAcquire` 合并前修为单载体通道 + `-race -count=20` 回归绿、nit-1 冒烟 [5] 行算术改准）**：
-> 红 `057b7ab` +777 → 绿 `578d132` +485/−36（实现 6 Go 文件 +450）——双层信号量（全局/每会话+排队超时 ADR-0010）/RPM 令牌桶（上游×密钥哈希、burst=RPM）/TPM 账本（预扣-结算冲正、债务下限 −TPM）/估算器注入接口；覆盖率 88.3%、对照基准 1.5×（明文不要求一致）、干净树冒烟四相全中；
-> **b 段（dispatch 接线 + 429 面 + serve 四 flag + facts.md 待复核 3）开工**——t/T3.6-wiring；
+> 最后更新：2026-12-28（**T3.6 ✅ 整体 done——a 段 [PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`、
+> b 段 [PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`（merge，审查 Approve 合并前零动作；三变异全红逐字、
+> 五相 serve 冒烟干净 HEAD 复跑、a 段 major-1 修复 20× -race 回归确认、数字纪律延续全绿；nit-1 doccheck links 时点漂移 +
+> nit-2 冒烟 [6] 等待注释与证明逻辑不符——已随落账勘正）**：
+> b 段 dispatch 接线（红 `a41b413` +571 → 绿 `39224eb` +255/−26，实现 +232/−5）——并发准入 → Pick → 扣上游桶 → Allow、
+> 限流拒绝不换上游不喂熔断、429 面 + 观测回填、TPM 结算挂 OnRequestDone、serve 四 flag 默认 0 = 零改动；
+> facts.md 待复核 3 复核（RPM/ITPM/OTPM 三维分列、cache read 不计 ITPM——本实现合并桶差异挂 #32）——**M3 6/8**；
+> 下一棒 **T3.7（跨层重试治理）任务包代笔待批准**；
 > windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 3 次复发**，见挂账）两案仍待拍板；
 > 真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
 
@@ -103,17 +108,28 @@ burst=RPM、hint 整秒 ceil——C6）+ TPM 账本（信用卡预授权：Reser
 债务下限 −TPM——02 验收 3、结算恰一次）+ 估算器注入接口（CJK≈1 其它≈0.25 ceil）；
 覆盖率 88.3%、对照基准 1.5×（135.3 vs 88.42ns，明文不要求一致）、`-race` 多轮绿、
 干净树 `v0.2-69-ge88317f` 冒烟四相全中）。
-**b 段 🔧 implementing（2026-12-27 开工）**：dispatch 接线（准入 → Pick → 扣上游桶 → Allow）+ 429 面
-+ TPM 结算挂 OnRequestDone + serve 四 flag + facts.md 待复核 3 复核——分支 t/T3.6-wiring。
-下一棒：T3.6 整体落账（M3 6/8）→ T3.7（跨层重试治理）代笔。
+**T3.6b ✅ done（2026-12-27 合并，[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`，merge；
+审查 Approve——评论承载，合并前零动作：三变异全红逐字（M2 账本指纹 `"4"`）、五相 serve 冒烟干净 HEAD
+`v0.2-75-gba3aa9d` 复跑全过、a 段 major-1 修复经 20× -race 回归确认、T3.5b nit-1 以 M3 变异牙闭环；
+nit-1 doccheck links 时点漂移（绿提交 308 ✓ / 收尾 docs 后 310）+ nit-2 冒烟 [6]「5s 等待」注释与证明
+逻辑时序不符——审查者以即时发送复得干净证明；两条记录项均已随落账勘正）**
+（红 `a41b413` +571 → 绿 `39224eb` +255/−26，实现 4 文件 +232/−5：并发准入（attempt 循环前请求级恰一次、
+排队 10s 超时 429——ADR-0010、会话键复用三级回退）→ Pick → 扣上游桶（Allow 前）→ circuit.Allow；
+限流拒绝不换上游、不喂熔断；429 面统一（rate_limit_error + Retry-After 整秒 + x-should-retry + 观测回填）；
+TPM 结算挂 OnRequestDone 恰一次（无 usage 凭据留存）；serve `--max-inflight/--per-session-inflight/--rpm/--tpm`
+默认全 0 = 零改动；拒绝观测 counter 无标签 + KindRateLimit 事件；**facts.md 待复核 3 复核**——上游限流
+RPM/ITPM/OTPM 三维分列 + cache read 不计 ITPM（官方引证），本实现单一合并桶差异如实声明挂 #32；
+core 88.0%；实现会话另做一轮自审（已标注自审性质，nit×2 记挂账））。
+**T3.6 ✅ 整体 done（`9226549`+`e4c1e82`）——M3 6/8**。下一棒 T3.7（跨层重试治理）任务包代笔待批准。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
 
-1. **审查并合并 T3.6b**（PR 开出后回填编号）——dispatch 接线与 429 面（准入 → Pick → 扣上游桶 →
-   Allow；排队超时/限流拒绝 429 + Retry-After 整秒 + x-should-retry；TPM 结算挂 OnRequestDone；
-   serve `--max-inflight/--per-session-inflight/--rpm/--tpm` 四 flag 默认 0 = 零改动；
-   facts.md 待复核 3 复核）。合并只由人完成。
+1. **批准 T3.7（跨层重试治理）任务包**（[docs/tasks/T3.7.md](tasks/T3.7.md)——代笔已呈报：客户端重试识别
+   （`client_fingerprint` + 同会话短窗口重复到达）/ attempt 递减（每识别一次客户端重试 max_attempts −1，
+   下限 1，优先换上游）/ 风暴模式（近 1 分钟上游 429 比例超阈值 → 排队放行）；并入前序挂账三件
+   （recover 兜底 / 503 观测回填 / Routes 日志字段）；七项口径带建议值 + 拆段 a/b，见包内；
+   **批准前不写代码**）。
 2. **两案待拍板**（挂账区）：windows TTFT 修复 A（`HasFirstByte`，推荐）/ B；`TestPump_ParityWithReverseProxy`
    竞态修复（**已第 3 次复发**——M3 每次合并都可能咬到，紧迫性升级）。
 3. （不阻塞）**跑三条真实会话**：T2.5 验收 1（E5 回填）、T3.2 验收 4（前导期断连）、T3.3 验收 3
@@ -122,7 +138,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) /
    [#32](https://github.com/wzxsdf/seakeep/issues/32)（配置校验 nit-2）小 PR 留人定。
 
-### 启动指令（当前任务：M3 T3.6 准入与限流——b 段（dispatch 接线与 429 面）实现进行中，分支 t/T3.6-wiring）
+### 启动指令（当前任务：M3 T3.7 跨层重试治理——任务包代笔待人批准）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -130,30 +146,30 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T3.6.md（本任务包——口径与拆段 2026-12-27「按照建议执行」已批准；尤其
-   b 段拆段建议、已知风险与坑；a 段证据节——ratelimit 三件套的禁用形态可无脑接线）
-6. docs/01-设计构想.md 的 §6.6（限流与准入）与排序条款（先全局并发准入，选上游后再扣
-   该上游的桶）；internal/gateway/core/proxy.go（dispatch——准入与限流接线落点）；
-   internal/gateway/ratelimit/（T3.6a 交付）；docs/facts.md（待复核 3——上游 TPM 计数口径）
+5. docs/tasks/T3.7.md（本任务包——尤其「口径待拍板」「拆段建议」「已知风险与坑」；未批准不写任何代码）
+6. docs/01-设计构想.md 的 §6.4（重试与跨层重试治理：client_fingerprint / 每识别一次客户端重试
+   max_attempts 减 1 下限 1 / 优先换上游而不是原地等 / 风暴抑制——近 1 分钟 429 比例超阈值进入
+   排队放行）；internal/gateway/core/proxy.go（dispatch attempt 循环——接线落点）；
+   internal/gateway/retry/（MaxAttempts 语义）；internal/gateway/route/（Pick——「优先换上游」
+   的落点）；internal/gateway/ratelimit/（T3.6 交付——排队放行的执行器原料）；
+   internal/protocol/anthropic/layer_facts.go（T2.5a 结构哈希——指纹原料候选）
 
-当前状态：T3.6a 已合并（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，M3 5/8）；
-b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag + facts.md 待复核 3）
-实现进行中，分支 t/T3.6-wiring。本次按情形做：
-（a）b 段 PR 待审/在审 → 审查（下方「审查与对抗」）；审查通过由人合并。
-（b）b 段审查有修订意见 → 实现会话在分支处置后重推（不改验收口径；改既有测试须 §8.3 获批）。
-（c）b 段已合并 → T3.6 整体落账（M3 6/8）→ 下一棒 T3.7（跨层重试治理）任务包代笔待人批准。
-（d）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
-（e）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.6 包内）。
-（f）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
+当前状态：T3.6 已整体 done（M3 6/8）；T3.7 任务包代笔已呈报（docs/tasks/T3.7.md）。本次按情形做：
+（a）人批准口径（原话「开始」或点名批准范围）→ 按「口径待拍板」的批准结果开工实现（红测试先行，
+      拆段按批准结果执行；手册 §4）。
+（b）人对口径/拆段有修订意见 → 改任务包再呈报，不动代码。
+（c）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
+（d）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.7 包内）。
+（e）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；当前：**无待审 PR——T3.6a / [PR #36](https://github.com/wzxsdf/seakeep/pull/36) 已审合并（Request changes → major-1 合并前修复处置 → 9226549）**；T3.6b PR 开出后本节切「待审」并回填编号）
+### 审查与对抗（合并前做；当前：**无待审 PR——T3.6 双段已审合并（a：Request changes → major-1 合并前修复 → `9226549`；b：Approve 合并前零动作 → `e4c1e82`）**；T3.7 PR 开出后本节切「待审」并回填编号）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.6.md 的验收与证据节（b 段部分），审查 T3.6b 的 PR（开出后回填编号）（含置顶 §8.3 与真实二进制冒烟固定节——**serve 形态：并发超限排队/超时 429 / RPM 速率上限 / TPM 预扣→结算冲正 / 负桶拒绝→补充放行，以干净 HEAD 构建复跑**）。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.7.md 的验收与证据节，审查 T3.7 的 PR（开出后回填编号）（含置顶 §8.3 与真实二进制冒烟固定节——**客户端重试 × 网关重试叠乘：同一请求连发 10 次、上游全 529 → 上游收到的请求数显著小于 10×(N+1)；风暴模式进入与退出，以干净 HEAD 构建复跑**）。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -171,7 +187,7 @@ b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag
 | M0 立项与环境 | — | ✅ done（2026-12-09，CI 线上全绿） |
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
 | M2 看得见 | v0.2 | ✅ **done（2026-12-21，5/5：T2.1–T2.5 全部合并，T2.5b → `dc8aa1c`）——出口标志已复核（2026-12-22 真实二进制冒烟）、tag `v0.2` → `a2bc543`** |
-| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（5/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`；T3.6a ✅ → `9226549`）——T3.6b 开工（t/T3.6-wiring）** |
+| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（6/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`；T3.6 ✅ → `9226549`+`e4c1e82`）——T3.7 任务包代笔待批准** |
 | M4 串得起来 | v0.4 | 未开始 |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
@@ -200,7 +216,8 @@ b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag
 | T3.3 四段超时与保活 | ✅ **done** | 拆 a/b（口径 2026-12-23 按建议拍定）。**a 段 ✅**（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`，2026-12-27 merge；审查 Approve）：四段超时（ttft/stream_idle/max_duration，看门狗单 goroutine 相位机）+ C11 装配期校验 + `TestContract_C11`（coverage 同步）+ `Stalled` 观测位（与 Truncated 互斥）+ 四 serve flag；**ttft 进 T3.2 窗口走既有重试（验收 1 零新机制）**；冒烟两观察点全中；core 87.5%。**b 段 ✅**（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`，2026-12-27 merge；审查 Approve 合并前零动作项）：验收 3 补发 ping——窗口出口启动（ADR-0004 前导期绝不生成）、金样本形态、不进 tap/Events、不重置 idle + `--keepalive-gap`（默认 100s）；变异 3/3 红、冒烟三观察点全中（4 帧 ping / 截断数=0）；stop+waitDone 修复 finishRequest 竞态；core 88.6%。**剩余：验收 3 真实客户端形态（长思考不被 Claude Code 看门狗切断）由人择机执行挂账** |
 | T3.4 熔断器 | ✅ **done** | [PR #33](https://github.com/wzxsdf/seakeep/pull/33) 已合并（2026-12-27 → `866aff7`，merge；审查 Approve——变异 3/3 逐字红、四类证据独立复跑成立；minor-1 两处数字勘正合并前完成）（红 `33de4d6` +560 → 绿 `dfc4e40` +495/−39，实现 +391/−2）：三态全原子状态机（转移 CAS 恰一次，mutex 只护秒桶记账）+ 60s 秒桶时间滑动窗口（total/failures 双计数，Fatal/Capability/Auth 计请求不计失败）+ 翻倍重开封顶 5min + 半开 3 名额 + `ErrOpen` 带 retryAfter；**验收五条全落**——100 goroutine `-race` / 双误开防线 / 三类指标（KindCircuit 事件粒度进字段 + gauge/counter 同步更新不经总线 + 无标签）/ gobreaker v1.0.0 同点对照（差异三点注释）/ 性质分离（判定线从剧本推导）；变异 3/3 红、circuit 97.5%、干净树 `dfc4e40` 冒烟三观察点全中；dispatch 接线/503 面/装配校验/flag 归 T3.5 |
 | T3.5 路由与同协议故障转移 | ✅ **done** | 拆 a/b（口径与拆段 2026-12-27 按建议拍定）。**a 段 ✅**（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`，2026-12-27 merge；审查 Approve；红 `a16ad2e` +319 → 绿 `9b577fc` +216/−7，实现 +198/−2）：circuit 探询面三方法（Probing/Available/RetryAfterHint——选择 ≠ 放行）+ Config.Validate 装配尾巴补齐；route.Registry（上游×模型惰性注册表、同 key 恰一实例、Wire 装配回调恰一次）+ Pick 头部扫描无粘性（主优先含主探测、failover_open/failover_probe、全开 ErrAllOpen 取 min）；变异 3/3 红（M1 双包）、route -race ×5、88.2%；冒烟四相全中。**b 段 ✅**（[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`，2026-12-27 merge；审查 Approve——三变异全红、serve 冒烟干净 HEAD 复跑 + 503 观察点审查者补齐、§8.3 逐字节相符；minor-1 两条偏差声明 + minor-2 数字勘正合并前完成；红 `5e10b53` +278 → 绿 `df5e6c2` +245/−28，实现 +180/−9）：dispatch 池化接线（Pick→Allow→8 退出路径恰一次 Record——nit-1 契约）+ 全开 503+Retry-After+x-should-retry + `RequestInfo.Routes`（封顶 8，不进库列）+ serve `--upstream` 可重复并逐粒度接 WireTelemetry；变异 3/3 红、core 87.5%、干净树冒烟六段全中；§8.3 一行披露（--upstream 默认值表示形态）；**冒烟揭示 serve 形态设计内行为：默认重试与熔断叠加，学习期约 5 请求即开门、客户端全程透明**；nit-1（503 观测字段）随 T3.7、nit-2（parseUpstreams 报错）随 issue #32、recover 兜底缺口随 T3.7 记挂账 |
-| T3.6 准入与限流 | 🔧 **implementing（a done）** | 拆 a/b（口径与拆段 2026-12-27「按照建议执行」拍定）。**a 段 ✅**（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，2026-12-27 merge；审查 Request changes → major-1（asyncAcquire 双通道无条件发送 → -race 非确定性红 ~5%/次）合并前修为单载体通道 `e88317f` + `-race -count=20` 回归绿，nit-1 冒烟 [5] 行算术改准；审查者「修复后无保留推荐 Approve」；红 `057b7ab` +777 → 绿 `578d132` +485/−36，实现 6 Go 文件 +450）：双层并发信号量（全局/每会话、排队超时 ADR-0010、失败回滚、快速路径锁内占槽、ctx 入口即拒、惰性摘除）+ RPM 令牌桶（上游×密钥哈希手写、burst=RPM、hint 整秒 ceil）+ TPM 账本（预扣-结算冲正、债务下限 −TPM、结算恰一次）+ 估算器注入接口；覆盖率 88.3%、对照基准 1.5×、干净树 `v0.2-69-ge88317f` 冒烟四相全中。**b 段 🔧**（分支 t/T3.6-wiring）：dispatch 接线（准入 → Pick → 扣上游桶 → Allow）+ 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag（默认 0 = 零改动）+ facts.md 待复核 3 复核 |
+| T3.6 准入与限流 | ✅ **done** | 拆 a/b（口径与拆段 2026-12-27「按照建议执行」拍定）。**a 段 ✅**（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，2026-12-27 merge；审查 Request changes → major-1 非确定性测试合并前修复 `e88317f` + `-race -count=20` 回归绿；红 `057b7ab` +777 → 绿 `578d132` +485/−36，实现 6 Go 文件 +450）：双层并发信号量（全局/每会话、排队超时 ADR-0010、失败回滚、快速路径锁内占槽、ctx 入口即拒、惰性摘除）+ RPM 令牌桶（上游×密钥哈希手写、burst=RPM、hint 整秒 ceil）+ TPM 账本（预扣-结算冲正、债务下限 −TPM、结算恰一次）+ 估算器注入接口；覆盖率 88.3%、对照基准 1.5×、干净树冒烟四相全中。**b 段 ✅**（[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`，2026-12-27 merge；审查 Approve 合并前零动作——三变异全红逐字、五相 serve 冒烟干净 HEAD `v0.2-75-gba3aa9d` 复跑、a 段 major-1 修复 20× 回归确认、T3.5b nit-1 闭环成牙；nit-1/nit-2 记录项已勘正；红 `a41b413` +571 → 绿 `39224eb` +255/−26，实现 4 文件 +232/−5）：dispatch 接线（并发准入请求级恰一次 → Pick → 扣上游桶（Allow 前）→ Allow；限流拒绝不换上游不喂熔断）+ 429 面（rate_limit_error + Retry-After 整秒 + x-should-retry + 观测回填）+ TPM 结算挂 OnRequestDone + serve 四 flag（默认全 0 = 零改动）+ 拒绝观测 counter/KindRateLimit 事件；core 88.0%；**facts.md 待复核 3 复核**（上游 RPM/ITPM/OTPM 三维分列 + cache read 不计 ITPM 官方引证；cache write 子项保持待复核；本实现单一合并桶差异挂 #32）；干净树 `v0.2-74-g39224eb` 冒烟五相全中。挂账：TPM 口径精确对齐随 #32；自审 nit×2 随 T3.7 |
+| T3.7 跨层重试治理 | planned（任务包代笔待批准） | [T3.7.md](tasks/T3.7.md) 代笔已呈报：客户端重试识别（`client_fingerprint` + 同会话短窗口重复到达）/ attempt 递减（max_attempts −1 下限 1、优先换上游）/ 风暴模式（近 1 分钟上游 429 比例超阈值 → 排队放行）；并入前序挂账（recover 兜底、503 观测回填、Routes 日志字段）；依赖 T3.1 ✅、T3.6 ✅ |
 
 ## 挂账与待决
 
@@ -218,7 +235,7 @@ b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag
 - **T1.4 审查 minor-2**：请求侧逐跳头剥离只有白盒测试、无调用点行为断言（变异 M1 存活）→ ✅ 已随 PR #12 合并落地并关闭（2026-12-13；`TestBuildUpstreamRequest_StripsHopByHop`，新增函数不改既有测试）
 - **T1.6 审查 nit-1（挂账）**：契约测试复用同包行为测试文件的 10 个 helper（`mustURL`/`startProxy`/`newCaptureUpstream`/`sseFrame`/`readFrameArrivals` 等），行为层重构获授权、会连带契约层编译失败 → ✅ 已随 T2.1 兑现：11 个跨文件 helper 抽到中立文件 `testing_helpers_test.go`（纯移动，§8.3 披露）
 - **T2.1 审查 nit-1（流程先例，2026-12-15 采纳）**：红阶段测试独立提交（T1.4–T1.7b 先例）——T2.1 测试与实现同提交致红证据不可由提交史复核，**T2.2 起恢复**
-- count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3（T3.6）
+- count_tokens 兜底估算口径（mock 每 4 字节 1 token）与官方口径差异 → facts.md 待复核 3 的「上游 TPM 计数口径」部分**已复核结清**（2026-12-28，T3.6b：三维分列 RPM/ITPM/OTPM + cache read 不计 ITPM）；**本行剩余子项**：`count_tokens` 的官方计数口径 vs 本仓启发式/兜底估算的差异未取证——随 T3.7（count_tokens 精确预扣挂账）一并查证
 - **T2.3 审查 nit-1（挂账，归 T2.4b）**：QueryUsage 的聚合与时延是两条独立 SQL（各自 WAL 快照），窗口边界毫秒级并发写入时结果可能相差个别行——严格一致用单个只读事务包住；个人流量无实际影响；T2.4b 给 usage 聚合加真实 token/金额时一并处理；**T2.4a 审查 nit-2 同族并入（2026-12-20）**：`store.QueryToolUsesByRequest` 的产出侧 / 消费侧两条查询同样各取一次快照——同一个修法，T2.4b 一并包住 → ✅ **已随 T2.4b 合并关闭（PR #22 → `0910914`，2026-12-21；`readTx` 单快照，审查者变异 M1 拆事务 3/3 红独立实证判别力）**
 - **T2.4b 审查 nit-1（挂账，归 T5.x）**：金额以 float64 出 JSON——1e-6 舍入已把表示误差压到位（本轮冒烟未见尾数），但极端单价组合下可能出现二进制表示尾巴；T5.x 的 MCP `usage_summary` 复用 `internal/pricing` 时对**输出层**做字符串化/定点化（库与计算层不动，审查者原话「记录在案即可，不阻塞」）
 - **T2.5a 审查 nit-1（挂账，随 T2.5b）**：`TestExplain_SessionTurnsPlan` 的防漂移牙齿与 T2.3 叙述不同——M3 探针实测去掉 `INDEXED BY` 断言不红（优化器在此数据分布下自然选同一索引），真正的牙齿是「索引被删 → INDEXED BY 响亮报错」；两种机制都有效，测试注释一行写实即可（改测试文件，届时 §8.3 披露）→ ✅ **已随 T2.5b 合并关闭（PR #26 → `dc8aa1c`；§8.3 纯注释，审查者逐字核对与当时实测一致）**
@@ -229,8 +246,11 @@ b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag
 - **T3.3b 审查 nit-2（挂账，随配置治理；[issue #25](https://github.com/wzxsdf/seakeep/issues/25)）**：`--keepalive-gap` 与 `--stream-idle-timeout` 间无装配期校验（gap ≥ idle 补发静默失效；gap ≥ 客户端看门狗 300s 补发无意义）——口径 5 的 C11 校验范围只含 `stream_idle < client_watchdog`，本项在批准口径之外（审查者原话「记录不处理」）；默认值下无影响，随配置治理任务一并考虑
 - **T3.2b 审查 nit-2（前向标记，归 T3.7）**：`--retry-attempts 1` 边界与 120s 预算的生产默认——真实 Claude Code 叠乘治理（客户端自身重试 10 次）落地时回头复核默认值是否仍合适
 - **T3.5b 审查 minor-1（偏差声明已入 PR 正文；recover 兜底缺口随 T3.7）**：批准拆段承诺「Allow→Record 单路径封装 + recover 兜底」未按原文交付（交付为 8 退出点显式 `recordAttempt`、生产代码零 recover）——恰一次记账靠退出点纪律成立（变异 M3 钉住其牙）；attempt 中途 panic 时 net/http 逐连接 recover 保进程、Record 漏记，half_open 滞留风险随 T3.7 观测治理一并落地
-- **T3.5b 审查 nit-1（挂账，随 T3.7）**：全开 503 返回路径不设 `hs.status`/`hs.attempts` → request_done 记 `code="0"`、`X-Seakeep-Attempts` 头缺席（审查者冒烟 [4] req10 实测：客户端拿到 503、metrics 记 `requests_total{code="0"}`）——观测口径小缺口，随 T3.7 回填（503/0）
+- **T3.5b 审查 nit-1（挂账，随 T3.7）**：全开 503 返回路径不设 `hs.status`/`hs.attempts` → request_done 记 `code="0"`、`X-Seakeep-Attempts` 头缺席（审查者冒烟 [4] req10 实测：客户端拿到 503、metrics 记 `requests_total{code="0"}`）——观测口径小缺口；**T3.6b 已为 429 限流路径立同款回填先例（`rateLimitReject` + M3 变异牙），503 路径仍待回填——并入 T3.7**
 - **T3.5b 审查 nit-2（挂账，随配置治理 [issue #32](https://github.com/wzxsdf/seakeep/issues/32)）**：`parseUpstreams` 对「`url.Parse` 成功但无 Host」的条目（如缺 scheme）静默滤除——池可能静默降级为更小池/单上游（`--upstream http://a --upstream 127.0.0.1:9002` 会静默跑成单上游）；装配期宜报错（与 C11 资源前置校验同精神），随配置治理任务一并考虑
+- **T3.6b 审查 nit-1/nit-2（记录项，已随落账勘正）**：① doccheck links 计数时点漂移——正文 `links=308` 在绿提交 `39224eb` 逐字正确，收尾 docs 提交后 HEAD 为 310（取数点须后移到「docs 收尾提交之后」，gotchas 有行）；② 冒烟 [6]「5s 真实等待后」注释与证明逻辑时序不符——等待回流约 83 枚会使未结算世界同样过线（983−1901=−918 ≥ −1000），「未结算则 429」不成立；审查者以**即时发送**复得干净证明（900→拒 / 950→过，实测 200 且无 Retry-After），est=3000 的 hint（63~66）反过来成为结算的第二证。行为无缺陷，任务包证据节与 PR 正文注释已勘正
+- **T3.6b 实现会话自审 nit×2（自审提出，未经独立审查复核——记录不处理，随 T3.7 观测治理）**：① RPM 检查先于 TPM——TPM 拒绝时已扣的 RPM token 被烧（令牌桶惯常语义；`chargeRateLimits` 注释只写了「Allow 拒不迁移」未覆盖此组合）——补一句注释；② admission 拒绝路径 `hs.attempts=0`，而总线 Event 消费约定「Attempts 零值按 1 计」→ 事件/存储面呈现为 1 attempt——一行注释声明口径
+- **TPM 口径与上游精确对齐（挂账，随配置治理 [issue #32](https://github.com/wzxsdf/seakeep/issues/32)）**：本实现是单一合并桶（Reserve 预扣估算 / Settle 按 usage 五类合计冲正），上游口径为 ITPM/OTPM 分列 + cache read 不计 ITPM（[facts.md](facts.md) 2026-12-28）——方向保守（本机 token 预算语义，非上游限流仿真）；facts.md「cache write 是否计 ITPM」子项因官方页区域屏蔽**保持待复核**
 - **windows runner 粗时钟 → TTFT 漏记（2026-12-22 发现；main `804f53a` windows CI 红×2，待拍板）**：
   `TestServe_MetricsEndpoint`（serve_test.go:496）连红两次，`ttft count = 0, want 1`；同树 ubuntu/macos
   绿、本地 windows `-race -count=200` 绿、纯 docs 提交（Go 代码树与绿的 `a2bc543` 全同）。根因（非可见性竞态——
