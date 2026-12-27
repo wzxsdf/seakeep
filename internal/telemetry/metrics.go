@@ -53,6 +53,7 @@ type Metrics struct {
 
 	circuitOpen     prometheus.Gauge   // 打开中的熔断器个数（聚合，无标签）
 	circuitRejected prometheus.Counter // 熔断拒流计数（无标签）
+	rateLimitRej    prometheus.Counter // 限流拒绝计数（无标签——kind/上游进事件字段）
 }
 
 // NewMetrics 构造并注册全部指标（自带 Registry）。
@@ -103,8 +104,12 @@ func NewMetrics() *Metrics {
 			Name: "seakeep_circuit_rejected_total",
 			Help: "熔断拒流请求数（open 冷却期与半开名额耗尽的快速失败，未触上游）",
 		}),
+		rateLimitRej: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_ratelimit_rejected_total",
+			Help: "限流拒绝请求数（准入排队超时/RPM/TPM；未触上游）——kind 与上游走 KindRateLimit 事件字段",
+		}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait, m.circuitOpen, m.circuitRejected)
+	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait, m.circuitOpen, m.circuitRejected, m.rateLimitRej)
 	return m
 }
 
@@ -114,6 +119,10 @@ func (m *Metrics) CircuitOpen() prometheus.Gauge { return m.circuitOpen }
 
 // CircuitRejected 返回 seakeep_circuit_rejected_total counter（同上）。
 func (m *Metrics) CircuitRejected() prometheus.Counter { return m.circuitRejected }
+
+// RateLimitRejected 返回 seakeep_ratelimit_rejected_total counter（无标签；
+// kind=admission/rpm/tpm 与上游只进 KindRateLimit 事件字段——T3.4 基数纪律）。
+func (m *Metrics) RateLimitRejected() prometheus.Counter { return m.rateLimitRej }
 
 // Handler 返回 /metrics 的处理器（文本格式，可被标准 Prometheus 解析）。
 func (m *Metrics) Handler() http.Handler {

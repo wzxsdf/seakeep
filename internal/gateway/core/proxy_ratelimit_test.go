@@ -42,7 +42,7 @@ func nonStreamUsageHandler(input, output int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"msg_rl","type":"message","role":"assistant","model":"claude-sonnet-4-5",`+
+		_, _ = fmt.Fprintf(w, `{"id":"msg_rl","type":"message","role":"assistant","model":"claude-sonnet-4-5",`+
 			`"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",`+
 			`"usage":{"input_tokens":%d,"output_tokens":%d}}`, input, output)
 	})
@@ -66,7 +66,7 @@ func blockingUpstream(t *testing.T) (*httptest.Server, <-chan struct{}, func()) 
 }
 
 // postJSON 向代理发非流式请求（带 X-Api-Key——RPM 桶键）。网络错误返回 err 不 Fatal
-//（调用方在主测试 goroutine 断言，避免非测试 goroutine 调 Fatalf）。
+// （调用方在主测试 goroutine 断言，避免非测试 goroutine 调 Fatalf）。
 func postJSON(target string, body []byte, client *http.Client) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodPost, target+"/v1/messages", bytes.NewReader(body))
 	if err != nil {
@@ -104,13 +104,13 @@ func TestDispatchRPMReject429(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("第 1 请求（token 充足）= %d, want 200", resp.StatusCode)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	resp2, err := postJSON(srv.URL, bodyOfTotalLen(10), client)
 	if err != nil {
 		t.Fatalf("第 2 请求: %v", err)
 	}
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("第 2 请求（桶空）= %d, want 429", resp2.StatusCode)
 	}
@@ -127,8 +127,8 @@ func TestDispatchRPMReject429(t *testing.T) {
 	if doneStatus != http.StatusTooManyRequests {
 		t.Fatalf("request_done status = %d, want 429（拒绝路径观测回填——T3.5b nit-1 教训）", doneStatus)
 	}
-	if doneAttempts != 0 {
-		t.Fatalf("request_done attempts = %d, want 0（未触上游）", doneAttempts)
+	if doneAttempts != 1 {
+		t.Fatalf("request_done attempts = %d, want 1（拒绝发生在第 1 attempt——未触上游但 attempt 已发生）", doneAttempts)
 	}
 }
 
@@ -165,7 +165,7 @@ func TestDispatchRPMRejectNotCircuitFailure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("请求 %d: %v", i+1, err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("请求 %d = %d, want 200", i+1, resp.StatusCode)
 		}
@@ -174,7 +174,7 @@ func TestDispatchRPMRejectNotCircuitFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第 3 请求: %v", err)
 	}
-	resp3.Body.Close()
+	_ = resp3.Body.Close()
 	if resp3.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("第 3 请求 = %d, want 429（桶空）", resp3.StatusCode)
 	}
@@ -184,7 +184,7 @@ func TestDispatchRPMRejectNotCircuitFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第 4 请求: %v", err)
 	}
-	resp4.Body.Close()
+	_ = resp4.Body.Close()
 	if resp4.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("第 4 请求 = %d, want 429（限流拒绝不得喂熔断、不得切备）", resp4.StatusCode)
 	}
@@ -199,10 +199,12 @@ func TestDispatchRPMRejectNotCircuitFailure(t *testing.T) {
 func TestDispatchTPMSettleRefundAndReject(t *testing.T) {
 	// 验收 3 端到端：预扣 est=100（400B 体）→ usage 实际 50（40+10）→ 结算补回 50 →
 	// tokens = 1000-100+50 = 950；est=1951 的后续请求恰跨债务下限 → 429。
+	// 结算挂 OnRequestDone 路径（口径 5 拍板）——测试必须接线 hook（serve 形态恒接）。
 	up := httptest.NewServer(nonStreamUsageHandler(40, 10))
 	t.Cleanup(up.Close)
 	p := NewProxy(mustURL(t, up.URL))
 	p.TPMLedger = ratelimit.NewTPMLedger(1000, testutil.NewFakeClock(time.Unix(0, 0)))
+	p.OnRequestDone = func(RequestInfo) {} // hook 路径：settleTPM 的载体（口径 5）
 	srv := httptest.NewServer(p)
 	t.Cleanup(srv.Close)
 	client := rlProxyTestClient()
@@ -214,13 +216,13 @@ func TestDispatchTPMSettleRefundAndReject(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("请求 A = %d, want 200", resp.StatusCode)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	resp2, err := postJSON(srv.URL, bodyOfTotalLen(1951), client)
 	if err != nil {
 		t.Fatalf("est=1951 请求: %v", err)
 	}
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("est=1951 请求 = %d, want 429（950-1951=-1001 跨下限；结算补回若未发生则 900 更早拒）", resp2.StatusCode)
 	}
@@ -249,7 +251,7 @@ func TestDispatchTPMNoUsageRetainsEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("请求 A: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("请求 A = %d, want 500（上游错误透传）", resp.StatusCode)
 	}
@@ -258,7 +260,7 @@ func TestDispatchTPMNoUsageRetainsEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("est=1901 请求: %v", err)
 	}
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("est=1901 请求 = %d, want 429（无 usage 凭据留存——被错误冲回则放行）", resp2.StatusCode)
 	}
@@ -287,7 +289,7 @@ func TestDispatchAdmissionQueueTimeout429(t *testing.T) {
 			return
 		}
 		code := resp.StatusCode
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		res1 <- result{code: code}
 	}()
 	<-entered // request1 已进入上游（全局槽已被其持有）
@@ -301,7 +303,7 @@ func TestDispatchAdmissionQueueTimeout429(t *testing.T) {
 		}
 		code := resp.StatusCode
 		hdr := resp.Header.Get("Retry-After") + "/" + resp.Header.Get("X-Should-Retry")
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		res2 <- result{code: code, hdr: hdr}
 	}()
 
@@ -358,7 +360,7 @@ func TestDispatchSessionKeyFuncUsed(t *testing.T) {
 			return
 		}
 		code := resp.StatusCode
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		res1 <- result{code: code}
 	}()
 	go func() {
@@ -368,7 +370,7 @@ func TestDispatchSessionKeyFuncUsed(t *testing.T) {
 			return
 		}
 		code := resp.StatusCode
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		res2 <- result{code: code}
 	}()
 	release()
@@ -399,12 +401,12 @@ func TestDispatchRateLimitRejectedCallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第 1 请求: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	resp2, err := postJSON(srv.URL, bodyOfTotalLen(10), client)
 	if err != nil {
 		t.Fatalf("第 2 请求: %v", err)
 	}
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("第 2 请求 = %d, want 429", resp2.StatusCode)
 	}
@@ -433,7 +435,7 @@ func TestDispatchRateLimitDisabledZeroConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("请求 %d: %v", i+1, err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("请求 %d = %d, want 200（未启用限流不得拒）", i+1, resp.StatusCode)
 		}

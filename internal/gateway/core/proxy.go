@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wzxsdf/seakeep/internal/gateway/ratelimit"
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/gateway/route"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
@@ -55,6 +58,18 @@ type Proxy struct {
 	Upstreams []*url.URL
 	Circuit   route.Config
 	Pool      *route.Registry
+
+	// T3.6b：准入与限流（口径 1/4/5/6）。全 nil = 现状零改动（默认配置不加准入）。
+	// Admitter 双层并发信号量（attempt 循环之前、请求级恰一次 acquire）；RPMLimiter/
+	// TPMLedger 按上游桶（attempt 头部 Pick 之后、circuit.Allow 之前扣，请求级一次）；
+	// Estimator 供 TPM 预扣（nil 取启发式）；SessionKeyFunc 供每会话层分桶（nil 时
+	// 全部落 "" 单桶）；OnRateLimited 是拒绝观测回调（serve 接 counter+事件）。
+	Admitter       *ratelimit.Limiter
+	RPMLimiter     *ratelimit.RPMLimiter
+	TPMLedger      *ratelimit.TPMLedger
+	Estimator      ratelimit.Estimator
+	SessionKeyFunc func(http.Header, anthropic.RequestMeta) string
+	OnRateLimited  func(kind, upstream string)
 
 	poolOnce sync.Once
 	pool     *route.Registry
@@ -201,6 +216,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hs := &hookState{start: time.Now()}
 	p.dispatch(w, r, hs)
+	hs.settleTPM(p) // T3.6b 口径 5：TPM 结算挂 OnRequestDone 路径，恰一次
 	hs.fire(p)
 }
 
@@ -233,6 +249,8 @@ type hookState struct {
 	retryWaitMS int64
 	stalled     bool           // T3.3a：网关超时中止（交付 attempt 的 PumpResult.Stalled）
 	routes      []AttemptRoute // T3.5b：逐 attempt 路由（封顶 8，池化启用才承载）
+
+	reservation *ratelimit.Reservation // T3.6b：TPM 预扣凭据（首个扣桶 attempt 的桶；settleTPM 冲正）
 }
 
 // fire 组装 RequestInfo 并回调。每请求恰一次（ServeHTTP 保证单调用点）。
@@ -295,6 +313,25 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		hs.header, hs.meta, hs.metaErr, hs.body = req.Header, req.Meta, req.MetaErr, req.Body
 	}
 
+	// T3.6b 口径 1：并发准入——请求级恰一次 acquire（重试 attempt 不重复计），在
+	// attempt 循环之前。排队至多 QueueTimeout（ADR-0010：超时即 429 不无限等）；
+	// 放在 ReadRequest 之后是因为会话键需要 req.Meta。客户端取消原样返回（无应答）。
+	if p.Admitter != nil {
+		key := ""
+		if p.SessionKeyFunc != nil {
+			key = p.SessionKeyFunc(r.Header, req.Meta)
+		}
+		rel, aerr := p.Admitter.Acquire(r.Context(), key)
+		if aerr != nil {
+			if !errors.Is(aerr, ratelimit.ErrQueueTimeout) {
+				return // ctx 取消等客户端侧原因：连接已断，应答无处可去
+			}
+			p.rateLimitReject(w, hs, 0, "admission", "", 0)
+			return
+		}
+		defer rel()
+	}
+
 	// 每请求一个决策器（retry.Policy 是单请求对象，经工厂取得；并发请求各持各的）。
 	// nil = 现状单次 attempt 语义（T3.2a 口径 1：契约测试黑盒路径零改动）。
 	var rc RetryController
@@ -309,6 +346,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 	model := req.Meta.Model // 熔断粒度键的模型半边（01 §6.5：上游 × 模型）
 	attemptNo := 0
 	var waitTotal int64
+	var charge rateCharge // T3.6b：请求级一次的限流记账状态（重试不重复计）
 	for {
 		attemptNo++
 		// 每个 attempt 一个看门狗（T3.3a）：ttft/stream_idle/max_duration 到点 cancel
@@ -340,6 +378,14 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			if hs != nil {
 				hs.appendRoute(u.Host, string(reason))
 			}
+			// T3.6b 口径 4：Pick 之后、circuit.Allow 之前扣上游桶（限流在熔断之前——
+			// 半开探测名额不浪费在注定被限流的请求上）。拒绝不换上游（配额≠故障）。
+			if !charge.done {
+				if !p.chargeRateLimits(w, r, up, req.Body, hs, attemptNo, &charge) {
+					cancelGuard()
+					return
+				}
+			}
 			// Allow：Pick 到 Allow 的竞态窗口在此落定（半开探测恰一次名额）。
 			// nit-1 契约的「放行」点：自此每个退出路径恰一次 Record（见各分支）。
 			if err := pool.Breaker(u, model).Allow(); err != nil {
@@ -356,6 +402,13 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 				}
 				writeGatewayError(w, http.StatusBadGateway, "api_error",
 					fmt.Sprintf("上游熔断打开：%v", err), true)
+				return
+			}
+		}
+		// 单上游（nil 池）同样过限流桶——准入按「这把密钥还能不能发」判断，不依赖池（01）。
+		if !charge.done {
+			if !p.chargeRateLimits(w, r, up, req.Body, hs, attemptNo, &charge) {
+				cancelGuard()
 				return
 			}
 		}
@@ -543,6 +596,106 @@ func (hs *hookState) appendRoute(up, reason string) {
 		return
 	}
 	hs.routes = append(hs.routes, AttemptRoute{Upstream: up, Reason: reason})
+}
+
+// rateCharge 承载请求级一次的限流记账状态（跨 attempt 保留——重试 attempt 不重复计）。
+type rateCharge struct {
+	done        bool
+	reservation *ratelimit.Reservation // TPM 预扣凭据（请求收尾结算，口径 5）
+}
+
+// chargeRateLimits 请求级一次的 RPM/TPM 记账（口径 4：Pick 之后、Allow 之前扣上游桶）。
+// 拒绝时写出 429 应答并返回 false（调用方直接 return——限流不换上游、不进重试决策）。
+// TPM 预扣凭据同时挂到 hs（OnRequestDone 路径收尾结算）；批准顺序下 Allow 拒的 attempt
+// 已扣额度不迁移（保守方向，重试不重复扣）。
+func (p *Proxy) chargeRateLimits(w http.ResponseWriter, r *http.Request, up *url.URL, body []byte, hs *hookState, attemptNo int, charge *rateCharge) bool {
+	charge.done = true
+	if p.RPMLimiter != nil {
+		if ok, hint := p.RPMLimiter.Allow(up.Host, apiKeyHash(r.Header)); !ok {
+			p.rateLimitReject(w, hs, attemptNo, "rpm", up.Host, hint)
+			return false
+		}
+	}
+	if p.TPMLedger != nil {
+		rsv, ok, hint := p.TPMLedger.Reserve(up.Host, p.estimatorOr().Estimate(body))
+		if !ok {
+			p.rateLimitReject(w, hs, attemptNo, "tpm", up.Host, hint)
+			return false
+		}
+		charge.reservation = rsv
+		if hs != nil {
+			hs.reservation = rsv
+		}
+	}
+	return true
+}
+
+// rateLimitReject 统一 429 面（口径 4/验收 4）：Retry-After 整秒向上取整（hint 为 0 的
+// 排队超时给 1s——名额释放节奏的最短可感知提示）+ x-should-retry: true + C10 形状；
+// 观测回填（T3.5b nit-1 教训）：hs.status/hs.attempts 在拒绝路径即设置。
+func (p *Proxy) rateLimitReject(w http.ResponseWriter, hs *hookState, attemptNo int, kind, upstream string, hint time.Duration) {
+	if hs != nil {
+		hs.status, hs.attempts = http.StatusTooManyRequests, attemptNo
+	}
+	p.notifyRateLimited(kind, upstream)
+	ra := int(math.Ceil(hint.Seconds()))
+	if ra < 1 {
+		ra = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(ra))
+	writeGatewayError(w, http.StatusTooManyRequests, "rate_limit_error", rateLimitMsg(kind), true)
+}
+
+func rateLimitMsg(kind string) string {
+	switch kind {
+	case "admission":
+		return "并发配额排队超时（max_inflight 满）"
+	case "tpm":
+		return "上游 token 预算超限（TPM）"
+	default:
+		return "上游请求频率超限（RPM）"
+	}
+}
+
+func (p *Proxy) notifyRateLimited(kind, upstream string) {
+	if p.OnRateLimited != nil {
+		p.OnRateLimited(kind, upstream)
+	}
+}
+
+func (p *Proxy) estimatorOr() ratelimit.Estimator {
+	if p.Estimator != nil {
+		return p.Estimator
+	}
+	return ratelimit.HeuristicEstimator{}
+}
+
+// apiKeyHash 上游密钥的 SHA-256 截短 hex——RPM 桶键只用哈希（「密钥不落地」的精神
+// 延伸：内存态也不持明文）。缺头时全空串共享一个桶（单机网关无密钥形态仍可用）。
+func apiKeyHash(h http.Header) string {
+	key := h.Get("X-Api-Key")
+	if key == "" {
+		if auth := h.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			key = strings.TrimPrefix(auth, "Bearer ")
+		}
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
+// settleTPM TPM 结算（口径 5）：usage 五类合计冲正（预扣偏高补回、偏低多扣）；无 usage
+// （错误响应/未采集）凭据按预扣额留存不冲正——宁可高估不低估的保守方向。挂 OnRequestDone
+// 路径恰一次；hs == nil（无 hook）时凭据留存。
+func (hs *hookState) settleTPM(p *Proxy) {
+	if hs.reservation == nil || p.TPMLedger == nil {
+		return
+	}
+	u := hs.facts.Usage
+	total := u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWrite5m + u.CacheWrite1h
+	if total <= 0 {
+		return
+	}
+	p.TPMLedger.Settle(hs.reservation, int(total))
 }
 
 // retryWindow 统一「决策 + 等待 + 计数」（nit-1：nil 守卫只在这一处，各调用点风格统一）。

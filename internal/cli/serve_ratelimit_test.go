@@ -53,7 +53,7 @@ func TestServeRatelimitAssemblesAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第 1 请求: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("第 1 请求 = %d, want 200", resp.StatusCode)
 	}
