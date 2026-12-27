@@ -7,12 +7,9 @@
 > 「一句话状态」「现在该做什么」和「状态总表」对应行；里程碑收尾由人复核。
 > 更新「启动指令」时必须同步其中的任务号与分支名。`make check-docs` 保证链接不死。
 >
-> 最后更新：2026-12-27（**T3.5 ✅ 整体 done——[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`（merge，审查 Approve；minor-1 两条偏差声明 + minor-2 数字勘正合并前处置完成）**：
-> a 段 [PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`（route 注册表与选择器）；
-> b 段 dispatch 池化接线（红 `5e10b53` +278 → 绿 `df5e6c2` +245/−28，实现 +180/−9——Pick→Allow→8 退出路径恰一次 Record、
-> 全开 503+Retry-After+x-should-retry、`RequestInfo.Routes`（封顶 8）、serve `--upstream` 可重复 + 逐粒度 WireTelemetry；
-> 变异 3/3 红、core 87.5%（race 下复核一致）、干净树冒烟六段全中 + 审查者补齐 503 观察点全过）——**M3 5/8**；
-> 下一棒 **T3.6（准入与限流）任务包代笔待批准**；
+> 最后更新：2026-12-27（**T3.6a ✅ done——[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`（merge；审查 Request changes——算法面全过、数字纪律七组声明全逐字被评「本系列最佳」、三变异全红逐字、四相冒烟复现；major-1 非确定性测试 `asyncAcquire` 合并前修为单载体通道 + `-race -count=20` 回归绿、nit-1 冒烟 [5] 行算术改准）**：
+> 红 `057b7ab` +777 → 绿 `578d132` +485/−36（实现 6 Go 文件 +450）——双层信号量（全局/每会话+排队超时 ADR-0010）/RPM 令牌桶（上游×密钥哈希、burst=RPM）/TPM 账本（预扣-结算冲正、债务下限 −TPM）/估算器注入接口；覆盖率 88.3%、对照基准 1.5×（明文不要求一致）、干净树冒烟四相全中；
+> **b 段（dispatch 接线 + 429 面 + serve 四 flag + facts.md 待复核 3）开工**——t/T3.6-wiring；
 > windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 3 次复发**，见挂账）两案仍待拍板；
 > 真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
 
@@ -93,14 +90,30 @@ minor-2 数字勘正（红例数 core 4 例/终树 5、覆盖率 87.5%）合并�
 serve `--upstream` 可重复并逐粒度接 WireTelemetry；§8.3 一行既有测试适配（--upstream 默认值表示形态）；
 变异 3/3 红、core 87.5%；**冒烟揭示 serve 形态设计内行为：T3.2b 默认重试与熔断叠加——学习期约 5 个
 请求即开门、其后重试 Pick 直接落备，客户端透明**；干净树 `df5e6c2` 冒烟六段全中）。
-**T3.5 ✅ 整体 done（`fd2b100`+`442bcaa`）——M3 5/8**。下一棒 T3.6（准入与限流）任务包代笔待批准。
+**T3.5 ✅ 整体 done（`fd2b100`+`442bcaa`）——M3 5/8**。
+**T3.6a ✅ done（2026-12-27 合并，[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，merge；
+审查 Request changes——算法面验收 1–3 全过、三变异全红逐字（M2 连统计值 118 都逐字）、四相冒烟复现、
+对照基准 substance 一致、**数字纪律七组声明全逐字命中被评「本系列最佳」**；major-1 非确定性测试
+（asyncAcquire 双通道无条件发送 → 三路 select 随机红，-race 实测 ~5%/次）合并前修为单载体通道
+（`e88317f`）+ `-race -count=20` 回归绿，nit-1 冒烟 [5] 行算术改准；审查者言「修复后无保留推荐 Approve」）**
+（红 `057b7ab` +777 → 绿 `578d132` +485/−36，实现 6 Go 文件 +450：双层并发信号量（全局 MaxInflight +
+每会话 PerSessionInflight、排队超时 QueueTimeout→ErrQueueTimeout——ADR-0010、失败回滚防槽泄漏、
+快速路径锁内占槽、ctx 取消入口即拒、per-session 惰性摘除）+ RPM 令牌桶（上游×密钥哈希手写、
+burst=RPM、hint 整秒 ceil——C6）+ TPM 账本（信用卡预授权：Reserve 预扣/Settle 冲正、容量 TPM、
+债务下限 −TPM——02 验收 3、结算恰一次）+ 估算器注入接口（CJK≈1 其它≈0.25 ceil）；
+覆盖率 88.3%、对照基准 1.5×（135.3 vs 88.42ns，明文不要求一致）、`-race` 多轮绿、
+干净树 `v0.2-69-ge88317f` 冒烟四相全中）。
+**b 段 🔧 implementing（2026-12-27 开工）**：dispatch 接线（准入 → Pick → 扣上游桶 → Allow）+ 429 面
++ TPM 结算挂 OnRequestDone + serve 四 flag + facts.md 待复核 3 复核——分支 t/T3.6-wiring。
+下一棒：T3.6 整体落账（M3 6/8）→ T3.7（跨层重试治理）代笔。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
 
-1. **批准 T3.6（准入与限流）任务包**（[docs/tasks/T3.6.md](tasks/T3.6.md)——代笔已呈报：并发信号量
-   （每上游 max_inflight + 每会话 per_session_inflight）/ RPM 令牌桶（上游×密钥）/ TPM 预扣结算；
-   六项口径带建议值 + 拆段 a/b 建议，见包内「口径待拍板」；**批准前不写代码**）。
+1. **审查并合并 T3.6b**（PR 开出后回填编号）——dispatch 接线与 429 面（准入 → Pick → 扣上游桶 →
+   Allow；排队超时/限流拒绝 429 + Retry-After 整秒 + x-should-retry；TPM 结算挂 OnRequestDone；
+   serve `--max-inflight/--per-session-inflight/--rpm/--tpm` 四 flag 默认 0 = 零改动；
+   facts.md 待复核 3 复核）。合并只由人完成。
 2. **两案待拍板**（挂账区）：windows TTFT 修复 A（`HasFirstByte`，推荐）/ B；`TestPump_ParityWithReverseProxy`
    竞态修复（**已第 3 次复发**——M3 每次合并都可能咬到，紧迫性升级）。
 3. （不阻塞）**跑三条真实会话**：T2.5 验收 1（E5 回填）、T3.2 验收 4（前导期断连）、T3.3 验收 3
@@ -109,7 +122,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 4. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) /
    [#32](https://github.com/wzxsdf/seakeep/issues/32)（配置校验 nit-2）小 PR 留人定。
 
-### 启动指令（当前任务：M3 T3.6 准入与限流——任务包代笔待人批准）
+### 启动指令（当前任务：M3 T3.6 准入与限流——b 段（dispatch 接线与 429 面）实现进行中，分支 t/T3.6-wiring）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -117,28 +130,30 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T3.6.md（本任务包——尤其「口径待拍板」「拆段建议」「已知风险与坑」；未批准不写任何代码）
-6. docs/01-设计构想.md 的 §6.6（限流与准入：每上游 max_inflight / 每会话 per_session_inflight /
-   RPM 令牌桶按上游×密钥手写 / TPM 预估入账实际结算）与 §6.x 排序条款（预算在限流之前、
-   限流在路由之前——先全局并发准入，选上游后再扣该上游的桶）；
-   internal/gateway/core/proxy.go（dispatch——准入与限流接线落点）；internal/testutil（Clock 注入）
+5. docs/tasks/T3.6.md（本任务包——口径与拆段 2026-12-27「按照建议执行」已批准；尤其
+   b 段拆段建议、已知风险与坑；a 段证据节——ratelimit 三件套的禁用形态可无脑接线）
+6. docs/01-设计构想.md 的 §6.6（限流与准入）与排序条款（先全局并发准入，选上游后再扣
+   该上游的桶）；internal/gateway/core/proxy.go（dispatch——准入与限流接线落点）；
+   internal/gateway/ratelimit/（T3.6a 交付）；docs/facts.md（待复核 3——上游 TPM 计数口径）
 
-当前状态：T3.5 已整体 done（M3 5/8）；T3.6 任务包代笔已呈报（docs/tasks/T3.6.md）。本次按情形做：
-（a）人批准口径（原话「开始」或点名批准范围）→ 按「口径待拍板」的批准结果开工实现（红测试先行，
-      拆段按批准结果执行；新包先给 ≤15 行计划再动代码——手册 §4）。
-（b）人对口径/拆段有修订意见 → 改任务包再呈报，不动代码。
-（c）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
-（d）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.6 包内）。
-（e）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
+当前状态：T3.6a 已合并（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，M3 5/8）；
+b 段（dispatch 接线 + 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag + facts.md 待复核 3）
+实现进行中，分支 t/T3.6-wiring。本次按情形做：
+（a）b 段 PR 待审/在审 → 审查（下方「审查与对抗」）；审查通过由人合并。
+（b）b 段审查有修订意见 → 实现会话在分支处置后重推（不改验收口径；改既有测试须 §8.3 获批）。
+（c）b 段已合并 → T3.6 整体落账（M3 6/8）→ 下一棒 T3.7（跨层重试治理）任务包代笔待人批准。
+（d）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
+（e）人拍板 windows TTFT 修复（挂账区 A/B）或 TestPump 竞态修复 → 单独小 PR 走（不在 T3.6 包内）。
+（f）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；当前：**无待审 PR——T3.5 双段已审合并（a/b 双 Approve）**；T3.6 PR 开出后本节切「待审」并回填编号）
+### 审查与对抗（合并前做；当前：**无待审 PR——T3.6a / [PR #36](https://github.com/wzxsdf/seakeep/pull/36) 已审合并（Request changes → major-1 合并前修复处置 → 9226549）**；T3.6b PR 开出后本节切「待审」并回填编号）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.6.md 的验收与证据节，审查 T3.6 的 PR（开出后回填编号）（含置顶 §8.3 与真实二进制冒烟固定节——以干净 HEAD 构建复跑）。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T3.6.md 的验收与证据节（b 段部分），审查 T3.6b 的 PR（开出后回填编号）（含置顶 §8.3 与真实二进制冒烟固定节——**serve 形态：并发超限排队/超时 429 / RPM 速率上限 / TPM 预扣→结算冲正 / 负桶拒绝→补充放行，以干净 HEAD 构建复跑**）。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
@@ -156,7 +171,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | M0 立项与环境 | — | ✅ done（2026-12-09，CI 线上全绿） |
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
 | M2 看得见 | v0.2 | ✅ **done（2026-12-21，5/5：T2.1–T2.5 全部合并，T2.5b → `dc8aa1c`）——出口标志已复核（2026-12-22 真实二进制冒烟）、tag `v0.2` → `a2bc543`** |
-| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（5/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`）——T3.6 任务包代笔待批准** |
+| M3 扛得住 + 验得了 | v0.3 | 🔧 **进行中（5/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`；T3.6a ✅ → `9226549`）——T3.6b 开工（t/T3.6-wiring）** |
 | M4 串得起来 | v0.4 | 未开始 |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
@@ -185,7 +200,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | T3.3 四段超时与保活 | ✅ **done** | 拆 a/b（口径 2026-12-23 按建议拍定）。**a 段 ✅**（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`，2026-12-27 merge；审查 Approve）：四段超时（ttft/stream_idle/max_duration，看门狗单 goroutine 相位机）+ C11 装配期校验 + `TestContract_C11`（coverage 同步）+ `Stalled` 观测位（与 Truncated 互斥）+ 四 serve flag；**ttft 进 T3.2 窗口走既有重试（验收 1 零新机制）**；冒烟两观察点全中；core 87.5%。**b 段 ✅**（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`，2026-12-27 merge；审查 Approve 合并前零动作项）：验收 3 补发 ping——窗口出口启动（ADR-0004 前导期绝不生成）、金样本形态、不进 tap/Events、不重置 idle + `--keepalive-gap`（默认 100s）；变异 3/3 红、冒烟三观察点全中（4 帧 ping / 截断数=0）；stop+waitDone 修复 finishRequest 竞态；core 88.6%。**剩余：验收 3 真实客户端形态（长思考不被 Claude Code 看门狗切断）由人择机执行挂账** |
 | T3.4 熔断器 | ✅ **done** | [PR #33](https://github.com/wzxsdf/seakeep/pull/33) 已合并（2026-12-27 → `866aff7`，merge；审查 Approve——变异 3/3 逐字红、四类证据独立复跑成立；minor-1 两处数字勘正合并前完成）（红 `33de4d6` +560 → 绿 `dfc4e40` +495/−39，实现 +391/−2）：三态全原子状态机（转移 CAS 恰一次，mutex 只护秒桶记账）+ 60s 秒桶时间滑动窗口（total/failures 双计数，Fatal/Capability/Auth 计请求不计失败）+ 翻倍重开封顶 5min + 半开 3 名额 + `ErrOpen` 带 retryAfter；**验收五条全落**——100 goroutine `-race` / 双误开防线 / 三类指标（KindCircuit 事件粒度进字段 + gauge/counter 同步更新不经总线 + 无标签）/ gobreaker v1.0.0 同点对照（差异三点注释）/ 性质分离（判定线从剧本推导）；变异 3/3 红、circuit 97.5%、干净树 `dfc4e40` 冒烟三观察点全中；dispatch 接线/503 面/装配校验/flag 归 T3.5 |
 | T3.5 路由与同协议故障转移 | ✅ **done** | 拆 a/b（口径与拆段 2026-12-27 按建议拍定）。**a 段 ✅**（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`，2026-12-27 merge；审查 Approve；红 `a16ad2e` +319 → 绿 `9b577fc` +216/−7，实现 +198/−2）：circuit 探询面三方法（Probing/Available/RetryAfterHint——选择 ≠ 放行）+ Config.Validate 装配尾巴补齐；route.Registry（上游×模型惰性注册表、同 key 恰一实例、Wire 装配回调恰一次）+ Pick 头部扫描无粘性（主优先含主探测、failover_open/failover_probe、全开 ErrAllOpen 取 min）；变异 3/3 红（M1 双包）、route -race ×5、88.2%；冒烟四相全中。**b 段 ✅**（[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`，2026-12-27 merge；审查 Approve——三变异全红、serve 冒烟干净 HEAD 复跑 + 503 观察点审查者补齐、§8.3 逐字节相符；minor-1 两条偏差声明 + minor-2 数字勘正合并前完成；红 `5e10b53` +278 → 绿 `df5e6c2` +245/−28，实现 +180/−9）：dispatch 池化接线（Pick→Allow→8 退出路径恰一次 Record——nit-1 契约）+ 全开 503+Retry-After+x-should-retry + `RequestInfo.Routes`（封顶 8，不进库列）+ serve `--upstream` 可重复并逐粒度接 WireTelemetry；变异 3/3 红、core 87.5%、干净树冒烟六段全中；§8.3 一行披露（--upstream 默认值表示形态）；**冒烟揭示 serve 形态设计内行为：默认重试与熔断叠加，学习期约 5 请求即开门、客户端全程透明**；nit-1（503 观测字段）随 T3.7、nit-2（parseUpstreams 报错）随 issue #32、recover 兜底缺口随 T3.7 记挂账 |
-| T3.6 准入与限流 | planned（任务包代笔待批准） | [T3.6.md](tasks/T3.6.md) 代笔已呈报：并发信号量（每上游 max_inflight + 每会话 per_session_inflight）/ RPM 令牌桶（上游×密钥手写）/ TPM 预扣结算；六项口径带建议值 + 拆段 a/b 建议；依赖 T3.5 ✅ |
+| T3.6 准入与限流 | 🔧 **implementing（a done）** | 拆 a/b（口径与拆段 2026-12-27「按照建议执行」拍定）。**a 段 ✅**（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，2026-12-27 merge；审查 Request changes → major-1（asyncAcquire 双通道无条件发送 → -race 非确定性红 ~5%/次）合并前修为单载体通道 `e88317f` + `-race -count=20` 回归绿，nit-1 冒烟 [5] 行算术改准；审查者「修复后无保留推荐 Approve」；红 `057b7ab` +777 → 绿 `578d132` +485/−36，实现 6 Go 文件 +450）：双层并发信号量（全局/每会话、排队超时 ADR-0010、失败回滚、快速路径锁内占槽、ctx 入口即拒、惰性摘除）+ RPM 令牌桶（上游×密钥哈希手写、burst=RPM、hint 整秒 ceil）+ TPM 账本（预扣-结算冲正、债务下限 −TPM、结算恰一次）+ 估算器注入接口；覆盖率 88.3%、对照基准 1.5×、干净树 `v0.2-69-ge88317f` 冒烟四相全中。**b 段 🔧**（分支 t/T3.6-wiring）：dispatch 接线（准入 → Pick → 扣上游桶 → Allow）+ 429 面 + TPM 结算挂 OnRequestDone + serve 四 flag（默认 0 = 零改动）+ facts.md 待复核 3 复核 |
 
 ## 挂账与待决
 

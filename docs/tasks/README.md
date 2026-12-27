@@ -31,6 +31,7 @@
 | T3.3 | done | 2026-12-27 | a 段（[PR #30](https://github.com/wzxsdf/seakeep/pull/30) → `c1baf60`）+ b 段（[PR #31](https://github.com/wzxsdf/seakeep/pull/31) → `5c71c2c`）双 Approve 合并；验收 3 真实客户端形态由人择机执行挂账（见 [T3.3.md](T3.3.md)） |
 | T3.4 | done | 2026-12-27 | 熔断器（[PR #33](https://github.com/wzxsdf/seakeep/pull/33) → `866aff7`，审查 Approve、minor-1 数字勘正合并前完成）；见 [T3.4.md](T3.4.md) |
 | T3.5 | done | 2026-12-27 | a 段（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`）+ b 段（[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`）双 Approve 合并；b 段 minor-1 偏差声明/minor-2 数字勘正合并前完成，nit-1/nit-2 记挂账（见 [T3.5.md](T3.5.md)） |
+| T3.6 | implementing | 2026-12-27 | a 段（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`）已合并——审查 Request changes、major-1 非确定性测试合并前修复；b 段（dispatch 接线与 429 面）开工（见 [T3.6.md](T3.6.md)） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
