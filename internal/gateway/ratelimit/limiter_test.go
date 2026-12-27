@@ -82,7 +82,7 @@ func TestLimiterGlobalCap(t *testing.T) {
 		t.Fatalf("全局满排队超时 err = %v, want ErrQueueTimeout", err)
 	}
 	if rel := <-relCh; rel != nil {
-		t.Fatalf("超时失败不得返回 release, got %v", rel)
+		t.Fatal("超时失败不得返回 release（release 非 nil）")
 	}
 
 	// 释放一个名额后新请求立即获得（槽如数归还）。
@@ -142,7 +142,8 @@ func TestLimiterRollbackOnSessionFull(t *testing.T) {
 }
 
 func TestLimiterQueueWakesOnRelease(t *testing.T) {
-	// 排队中的请求在名额释放后获得（不靠超时）。
+	// 排队中的请求在名额释放后获得（不靠超时）。有界等待——唤醒机制若破，
+	// 1s 内无结果即红，不挂死测试。
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
 	l := NewLimiter(Config{MaxInflight: 1, QueueTimeout: 10 * time.Second}, clk)
 	r1 := mustAcquire(t, l, "s")
@@ -150,11 +151,15 @@ func TestLimiterQueueWakesOnRelease(t *testing.T) {
 	relCh, errCh := asyncAcquire(l, "s")
 	waitTimerRegistered(t, clk)
 	r1() // 释放 → 排队者获得
-	if rel := <-relCh; rel == nil {
-		t.Fatal("释放后排队者应获得名额（release 非 nil）")
-	}
-	if err := <-errCh; err != nil {
+	select {
+	case rel := <-relCh:
+		if rel == nil {
+			t.Fatal("释放后排队者应获得名额（release 非 nil）")
+		}
+	case err := <-errCh:
 		t.Fatalf("释放后排队者 err = %v, want nil", err)
+	case <-time.After(1 * time.Second):
+		t.Fatal("1s 内未唤醒——释放唤醒机制破")
 	}
 }
 
@@ -225,7 +230,8 @@ func TestLimiterRandomScriptProperty(t *testing.T) {
 				held = append(held, rel)
 			}
 		} else if len(held) > 0 {
-			idx := int(rnd.Int64N(int64(len(held))))
+			// SeqRand 无视上界（testutil 契约：调用方保证区间）——取模折到合法索引。
+			idx := int(rnd.Int64N(4)) % len(held)
 			held[idx]()
 			held = append(held[:idx], held[idx+1:]...)
 		}

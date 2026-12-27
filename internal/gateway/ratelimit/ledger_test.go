@@ -25,19 +25,20 @@ func TestTPMLedgerDisabled(t *testing.T) {
 
 func TestTPMLedgerRefundOnOverestimate(t *testing.T) {
 	// 验收 3 前半：预估偏高 → 结算补回（无时间推进 = 无回流干扰，数字精确）。
+	// tokens 轨迹：1000 -500(预扣) +400(补回) = 900；探针走满额度到债务下限可辨 ±1。
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
 	l := NewTPMLedger(1000, clk)
 	r, ok, _ := l.Reserve("up", 500)
 	if !ok {
 		t.Fatal("预扣 500 应成功（容量 1000）")
 	}
-	l.Settle(r, 100) // 实际 100 → 补回 400，tokens = 600
+	l.Settle(r, 100) // 实际 100 → 补回 400，tokens = 900
 
-	if _, ok, _ = l.Reserve("up", 600); !ok {
-		t.Fatal("补回后应恰能再预扣 600")
+	if _, ok, _ = l.Reserve("up", 1900); !ok {
+		t.Fatal("补回后应恰能预扣 1900（tokens=900，恰触债务下限 -1000）")
 	}
 	if _, ok, hint := l.Reserve("up", 1); ok || hint <= 0 {
-		t.Fatalf("tokens=0 后再扣 1: ok=%v hint=%v, want false/正数", ok, hint)
+		t.Fatalf("下限后再扣 1: ok=%v hint=%v, want false/正数", ok, hint)
 	}
 }
 
@@ -81,42 +82,34 @@ func TestTPMLedgerFloorAndRefillRecovery(t *testing.T) {
 
 func TestTPMLedgerSettleIdempotent(t *testing.T) {
 	// 结算恰一次语义：第二次 Settle 必须无副作用（b 段接线防双记）。
+	// 探针必须跨债务下限才可辨 ±50 的差异（cap 封顶会吃掉溢出方向）。
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
-	l := NewTPMLedger(1000, clk)
-	r, ok, _ := l.Reserve("up", 400)
+	l := NewTPMLedger(400, clk)
+	r, ok, _ := l.Reserve("up", 400) // tokens = 0
 	if !ok {
 		t.Fatal("预扣 400 应成功")
 	}
-	l.Settle(r, 0)  // 补回 400 → tokens = 1000（cap 封顶）
-	l.Settle(r, 50) // 重复结算若再补 50 会溢出被 cap 截断——先用探针测「未封顶形态」
-	if _, ok, _ := l.Reserve("up", 1000); !ok {
-		t.Fatal("cap 封顶态 1000 应可满额预扣")
+	l.Settle(r, 0)       // 补回 400 → tokens = 400（cap 封顶）
+	l.Reserve("up", 400) // tokens = 0
+	l.Settle(r, 50)      // 重复结算应无效果（tokens 保持 0）
+	if _, ok, _ := l.Reserve("up", 401); ok {
+		t.Fatal("tokens=0 时扣 401 应超下限拒绝——got ok 即重复结算生效（红）")
 	}
-
-	// 未封顶形态：tokens=600 时重复结算若生效会 +50 → 容量探针立刻见差异。
-	clk2 := testutil.NewFakeClock(time.Unix(0, 0))
-	l2 := NewTPMLedger(1000, clk2)
-	r2, ok, _ := l2.Reserve("up", 400)
-	if !ok {
-		t.Fatal("预扣 400 应成功")
-	}
-	l2.Settle(r2, 0)  // tokens = 1000
-	l2.Reserve("up", 400) // tokens = 600
-	l2.Settle(r2, 50) // 重复结算应无效果（tokens 保持 600）
-	if _, ok, _ = l2.Reserve("up", 600); !ok {
-		t.Fatal("重复结算若生效 tokens=550，600 应拒——got 拒即重复结算生效（红）")
+	if _, ok, _ := l.Reserve("up", 400); !ok {
+		t.Fatal("扣 400（恰触下限）应成功")
 	}
 }
 
 func TestTPMLedgerPerUpstreamIsolation(t *testing.T) {
-	// TPM 预扣按上游的桶（01 排序条款）：up1 打空不影响 up2。
+	// TPM 预扣按上游的桶（01 排序条款）：up1 打到债务下限不影响 up2。
+	// （债务下限 -TPM：打空 tokens=0 后还能再扣 100——要探到下限才真拒绝。）
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
 	l := NewTPMLedger(100, clk)
-	if _, ok, _ := l.Reserve("up1", 100); !ok {
-		t.Fatal("up1 预扣应成功")
+	if _, ok, _ := l.Reserve("up1", 200); !ok {
+		t.Fatal("up1 预扣 200（恰达债务下限 -100）应成功")
 	}
 	if _, ok, _ := l.Reserve("up1", 1); ok {
-		t.Fatal("up1 桶空应拒绝")
+		t.Fatal("up1 到下限应拒绝")
 	}
 	if _, ok, _ := l.Reserve("up2", 100); !ok {
 		t.Fatal("up2 桶独立，应能满额预扣")
@@ -132,7 +125,7 @@ func TestTPMLedgerConcurrentRace(t *testing.T) {
 	ops := make([]op, 200)
 	var sumEst, sumActual int
 	for i := range ops {
-		ops[i] = op{est: 10 + (i % 5) * 10, actual: 1 + (i % 7) * 3}
+		ops[i] = op{est: 10 + (i%5)*10, actual: 1 + (i%7)*3}
 		sumEst += ops[i].est
 		sumActual += ops[i].actual
 	}
