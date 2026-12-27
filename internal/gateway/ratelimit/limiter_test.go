@@ -135,10 +135,21 @@ func TestLimiterRollbackOnSessionFull(t *testing.T) {
 		t.Fatalf("会话满排队超时 err = %v, want ErrQueueTimeout", err)
 	}
 
-	// 关键断言：失败后全局名额必须完好——会话 b 立即成功（若全局槽未回滚则 2/2 满会被卡）。
-	rb := mustAcquire(t, l, "b")
+	// 关键断言：失败后全局名额必须完好——会话 b 立即成功（若全局槽未回滚则 2/2
+	// 满会被卡死）。有界等待：回滚若破，1s 内无结果即红，不挂死测试。
+	relCh2, errCh2 := asyncAcquire(l, "b")
+	select {
+	case rel := <-relCh2:
+		if rel == nil {
+			t.Fatal("回滚后会话 b 应获得名额（release 非 nil）")
+		}
+		rel()
+	case err := <-errCh2:
+		t.Fatalf("回滚后会话 b 应立即获得名额: err=%v（全局槽疑似未回滚）", err)
+	case <-time.After(1 * time.Second):
+		t.Fatal("1s 内未获得名额——全局槽疑似未回滚（回滚空转变异应在此红）")
+	}
 	ra()
-	rb()
 }
 
 func TestLimiterQueueWakesOnRelease(t *testing.T) {
