@@ -177,13 +177,15 @@ func TestTrackerBoundedEvictsOldest(t *testing.T) {
 		t.Fatalf("封顶后 Len = %d, want 3", tr.Len())
 	}
 	tr.Depart("s", "k4", "")
+	// 先验未被淘汰的 k2（计数保留）——若先重插 k1，会再淘汰当前最旧的 k2。
+	if a := tr.Arrive("s", "k2"); a.RetryCount != 1 {
+		t.Fatalf("未被淘汰的 k2 再到达 RetryCount = %d, want 1（计数保留）", a.RetryCount)
+	}
+	tr.Depart("s", "k2", "")
 	if a := tr.Arrive("s", "k1"); a.RetryCount != 0 {
 		t.Fatalf("被淘汰的 k1 再到达 RetryCount = %d, want 0（按新请求）", a.RetryCount)
 	}
 	tr.Depart("s", "k1", "")
-	if a := tr.Arrive("s", "k2"); a.RetryCount != 1 {
-		t.Fatalf("未被淘汰的 k2 再到达 RetryCount = %d, want 1（计数保留）", a.RetryCount)
-	}
 }
 
 func TestTrackerDepartUnknownIsNoop(t *testing.T) {
@@ -269,7 +271,7 @@ func TestTrackerBudgetPropertyScript(t *testing.T) {
 	prevArrival := clk.Now()
 	for i := 0; i < steps; i++ {
 		clk.Advance(time.Duration(rnd.Int64N(200)) * time.Second)
-		within := clk.Now().Sub(prevArrival) <= DefaultRetryWindow
+		within := i > 0 && clk.Now().Sub(prevArrival) <= DefaultRetryWindow // 首次到达无「上次」，不是重试
 		if within {
 			wantRetries++
 			inWindow++

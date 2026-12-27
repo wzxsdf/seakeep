@@ -381,12 +381,10 @@ func TestStormGateOffAfterExit(t *testing.T) {
 }
 
 func TestStormConcurrentRace(t *testing.T) {
-	// 并发安全（-race 门）：50 goroutine 交叉记账 + 查询 + 过闸（预取消 ctx，永不等定时器）。
+	// 并发安全（-race 门）：50 goroutine 交叉记账 + 查询 + 过闸（真实等待——主线程持续推进
+	// 假时钟让放行闸的等待者醒来；轮询 + 截止，闸若死锁则 10s 出红而非挂死）。
 	clk := testutil.NewFakeClock(stormStart)
 	s, _ := newStormT(t, StormConfig{}, clk)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cancel()
 	ups := []string{"a", "b", "c"}
 	var wg sync.WaitGroup
 	for g := 0; g < 50; g++ {
@@ -397,17 +395,30 @@ func TestStormConcurrentRace(t *testing.T) {
 				up := ups[(g+i)%3]
 				s.Record(up, StormOutcome{Throttle: (g+i)%2 == 0, RetryAfter: 0})
 				_ = s.Active(up)
-				_, err := s.Acquire(ctx, up)
-				if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrQueueTimeout) {
+				if _, err := s.Acquire(context.Background(), up); err != nil && !errors.Is(err, ErrQueueTimeout) {
+					// 排队超时是设计内结果：50 个并发抢同一把 500ms 间隔的闸，队尾深度 > 20 即超 10s。
 					t.Errorf("过闸出现预期外错误: %v", err)
 					return
 				}
 			}
 		}(g)
 	}
-	wg.Wait()
-	// 终态抽查：三上游各有样本（无丢失/无 panic 即可；状态由时序决定，不断言）。
-	for _, up := range ups {
-		_ = s.Active(up)
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("并发锤 10s 未收敛（放行闸疑似死锁）")
+		}
+		clk.Advance(time.Second)
+		time.Sleep(time.Millisecond)
 	}
 }
