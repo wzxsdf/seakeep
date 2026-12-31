@@ -54,6 +54,8 @@ type Metrics struct {
 	circuitOpen     prometheus.Gauge   // 打开中的熔断器个数（聚合，无标签）
 	circuitRejected prometheus.Counter // 熔断拒流计数（无标签）
 	rateLimitRej    prometheus.Counter // 限流拒绝计数（无标签——kind/上游进事件字段）
+	clientRetry     prometheus.Counter // 客户端重试识别计数（无标签——指纹/会话进事件字段）
+	stormActive     prometheus.Gauge   // 风暴模式中的上游数（无标签——转移进 KindStorm 事件）
 }
 
 // NewMetrics 构造并注册全部指标（自带 Registry）。
@@ -106,10 +108,18 @@ func NewMetrics() *Metrics {
 		}),
 		rateLimitRej: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "seakeep_ratelimit_rejected_total",
-			Help: "限流拒绝请求数（准入排队超时/RPM/TPM；未触上游）——kind 与上游走 KindRateLimit 事件字段",
+			Help: "限流拒绝请求数（准入排队超时/RPM/TPM/风暴放行闸排队超时；未触上游）——kind 与上游走 KindRateLimit 事件字段",
+		}),
+		clientRetry: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "seakeep_client_retry_detected_total",
+			Help: "识别为客户端重试的请求数（同会话同指纹窗口内重复到达；T3.7b 口径 6）——指纹与会话走 KindClientRetry 事件字段",
+		}),
+		stormActive: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "seakeep_storm_active",
+			Help: "当前处于 429 风暴模式（排队放行）的上游数；转移细节走 KindStorm 事件",
 		}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait, m.circuitOpen, m.circuitRejected, m.rateLimitRej)
+	reg.MustRegister(m.requests, m.duration, m.ttft, m.attempts, m.truncated, m.tokens, m.dropped, m.retryWait, m.circuitOpen, m.circuitRejected, m.rateLimitRej, m.clientRetry, m.stormActive)
 	return m
 }
 
@@ -121,8 +131,16 @@ func (m *Metrics) CircuitOpen() prometheus.Gauge { return m.circuitOpen }
 func (m *Metrics) CircuitRejected() prometheus.Counter { return m.circuitRejected }
 
 // RateLimitRejected 返回 seakeep_ratelimit_rejected_total counter（无标签；
-// kind=admission/rpm/tpm 与上游只进 KindRateLimit 事件字段——T3.4 基数纪律）。
+// kind=admission/rpm/tpm/storm 与上游只进 KindRateLimit 事件字段——T3.4 基数纪律）。
 func (m *Metrics) RateLimitRejected() prometheus.Counter { return m.rateLimitRej }
+
+// ClientRetryDetected 返回 seakeep_client_retry_detected_total counter（无标签；
+// 指纹/会话/最近失败上游只进 KindClientRetry 事件字段——T3.7b 口径 6，02 验收 2）。
+func (m *Metrics) ClientRetryDetected() prometheus.Counter { return m.clientRetry }
+
+// StormActive 返回 seakeep_storm_active gauge（无标签；进入 +1 / 退出 −1，
+// 由 Storm.OnTransition 回调同步更新——不经总线：总线会丢弃，指标必须准）。
+func (m *Metrics) StormActive() prometheus.Gauge { return m.stormActive }
 
 // Handler 返回 /metrics 的处理器（文本格式，可被标准 Prometheus 解析）。
 func (m *Metrics) Handler() http.Handler {

@@ -19,9 +19,18 @@ const KindRequestDone Kind = "request_done"
 // 粒度（上游 × 模型）在 Upstream/Model 字段——高基数进事件、绝不进指标标签。
 const KindCircuit Kind = "circuit"
 
-// KindRateLimit 是一次限流拒绝（T3.6b，01 §7 事件清单）。来源（admission/rpm/tpm）
+// KindRateLimit 是一次限流拒绝（T3.6b，01 §7 事件清单）。来源（admission/rpm/tpm/storm）
 // 在 RateLimitKind 字段、桶的上游在 Upstream 字段——均不进指标标签（T3.4 纪律）。
 const KindRateLimit Kind = "rate_limit"
+
+// KindClientRetry 是一次客户端重试识别（T3.7b，01 §6.4：同一会话、同一指纹在短
+// 窗口内重复到达 = 客户端在重试）。指纹与会话键走 Fingerprint/SessionID 字段、
+// 最近失败上游走 Upstream 字段——均不进指标标签。
+const KindClientRetry Kind = "client_retry"
+
+// KindStorm 是一次风暴模式转移（T3.7b：进入/退出 429 排队放行，01 §6.4 风暴抑制）。
+// 上游进 Upstream 字段不进标签；方向在 StormActive。
+const KindStorm Kind = "storm"
 
 // Event 是总线上的一个遥测事件（设计 §5 统一事件模型的首批落地）。
 // **元数据专列，没有正文**：总线内存必须有界（请求/响应体可达 32 MiB/条，进队列
@@ -61,7 +70,14 @@ type Event struct {
 	CircuitOpenForMS int64 // to=open 时为本次打开时长；其余转移 0
 
 	// T3.6b 限流拒绝（KindRateLimit 专用）：Upstream 复用上列字段；来源固定小集合。
-	RateLimitKind string // admission（并发准入排队超时）/ rpm / tpm
+	RateLimitKind string // admission（并发准入排队超时）/ rpm / tpm / storm（放行闸排队超时）
+
+	// T3.7b 跨层重试治理：KindClientRetry / KindStorm 专用 + RequestDone 的逐
+	// attempt 路由（封顶 8）。指纹/上游/模型同纪律：进字段不进标签。
+	Fingerprint      string   // 原始请求体 SHA-256 截短 16 hex（KindClientRetry）
+	ClientRetryCount int      // 识别到的客户端重试序数（Arrival.RetryCount ≥ 1）
+	StormActive      bool     // KindStorm：true 进入 / false 退出
+	Routes           []string // KindRequestDone：逐 attempt 路由 "host:reason"（不进库列，Stalled 同款）
 
 	// 关联键（设计 §8.2，T2.4a）：全部空串语义——取不到就是空。高基数，与 Model
 	// 同一纪律：进日志与存储按行存取，绝不进指标标签。装配层（serve）封顶 256 字节；
