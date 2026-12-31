@@ -32,7 +32,7 @@
 | T3.4 | done | 2026-12-27 | 熔断器（[PR #33](https://github.com/wzxsdf/seakeep/pull/33) → `866aff7`，审查 Approve、minor-1 数字勘正合并前完成）；见 [T3.4.md](T3.4.md) |
 | T3.5 | done | 2026-12-27 | a 段（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`）+ b 段（[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`）双 Approve 合并；b 段 minor-1 偏差声明/minor-2 数字勘正合并前完成，nit-1/nit-2 记挂账（见 [T3.5.md](T3.5.md)） |
 | T3.6 | done | 2026-12-27 | a 段（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`；审查 Request changes、major-1 合并前修复）+ b 段（[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`；审查 Approve 合并前零动作）合并；facts.md 待复核 3 复核随 b 段交付；TPM 口径精确对齐挂 #32（见 [T3.6.md](T3.6.md)） |
-| T3.7 | implementing | 2026-12-28 | a 段 ✅（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`，2026-12-30 merge，审查 Approve 合并前零动作）——跨层重试治理算法包（客户端重试识别 / attempt 预算衰减 / 风暴抑制与放行闸）；b 段 🔧 dispatch 接线 + 并入挂账三件 + 观测 + `--retry-govern` + serve 形态冒烟已开工（见 [T3.7.md](T3.7.md)） |
+| T3.7 | implementing | 2026-12-28 | a 段 ✅（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`，2026-12-30 merge，审查 Approve 合并前零动作）——跨层重试治理算法包；b 段 🔧 in review（[PR #39](https://github.com/wzxsdf/seakeep/pull/39)）——dispatch 接线 + 并入挂账三件 + 观测 + `--retry-govern` + serve 形态冒烟（E3 端到端 16 ≪ 40）（见 [T3.7.md](T3.7.md)） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
