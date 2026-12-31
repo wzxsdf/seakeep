@@ -280,6 +280,7 @@ func TestServeRoutesEventAndLogField(t *testing.T) {
 	resp := governServePost(t, ts.URL, "s1")
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+	cap.awaitEvents(t, telemetry.KindRequestDone, 1) // 总线异步：等投递再断言（自愈④同款）
 
 	host := mustServeUpstreamHost(t, upA.URL)
 	done := cap.of(telemetry.KindRequestDone)
