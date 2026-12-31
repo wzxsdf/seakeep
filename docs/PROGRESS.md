@@ -13,7 +13,7 @@
 >
 > 最后更新：2027-01-01（**T3.7b 🔧 in review——[PR #39](https://github.com/wzxsdf/seakeep/pull/39) 已开出**（dispatch 接线与面：红 `b63efcf` +1117 → 绿 `553c47d` +336/−9，实现 +336/−9——预算注入（`RetryFactoryFor` 装配即注入，count=0=基准）/ `route.PickAvoid` 优先换上游 / Arrive-Depart 恰一次 / 429 喂 Storm 窗 + attempt 头部放行闸 / recover 兜底两形态 + Record(Fatal) 完成半开 / 全开 503 观测回填 / Routes 进事件与日志 / counter·gauge·两条 Kind 事件 / `--retry-govern` 默认 true）；
 > 变异 6/6 逐字红、`-race -count=10` 四包绿、覆盖 route 90.0%/core 88.4%、干净树 serve 冒烟五相全中（**E3 端到端 16 ≪ 40**、间隔闸 gaps [501,499]ms）；**T3.7a ✅ done**（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`，审查 Approve）——**M3 7/8**；
-> windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 3 次复发**，见挂账）两案仍待拍板；
+> windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 4 次复发**（2027-01-01 [PR #39](https://github.com/wzxsdf/seakeep/pull/39) CI 咬到），见挂账——**当前最高优先级待拍板**）两案仍待拍板；
 > 真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
 
 ## 一句话状态
@@ -145,7 +145,8 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    （预算注入 / 优先换上游 / 风暴抑制接线 / 并入挂账三件 / 观测 / `--retry-govern`）。合并只由人完成；
    合并后 T3.7 整体落账（**M3 8/8 收口**：出口检查 + 挂账三件关闭核对 + E3 数字归档供 T3.11）。
 2. **两案待拍板**（挂账区）：windows TTFT 修复 A（`HasFirstByte`，推荐）/ B；`TestPump_ParityWithReverseProxy`
-   竞态修复（**已第 3 次复发**——M3 每次合并都可能咬到，紧迫性升级）。
+   竞态修复（**已第 4 次复发**（2027-01-01，[PR #39](https://github.com/wzxsdf/seakeep/pull/39) CI ubuntu 咬到，失败作业补跑绿留痕）——
+   同族泵测 5ms 绝对阈值同日首次在 macos 发作（flake，补跑绿）；两桩修法都照搬 PR #20 推导线先例，须 §8.3 获批。
 3. （不阻塞）**跑三条真实会话**：T2.5 验收 1（E5 回填）、T3.2 验收 4（前导期断连）、T3.3 验收 3
    （长思考不被客户端看门狗切断）——费用你确认；脚本已备好（启动指令 (d)）→ 实现/后续会话取数回填
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
@@ -286,8 +287,8 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 - **失败时错误打印两遍（T2.4b 冒烟发现；不在任何任务包内，未处理）**：根命令没设 cobra 的 `SilenceErrors`，cobra 打一行 `Error: …`，`Execute` 又打一行 `seakeep: …`——内容相同（T2.4a 冒烟的原始输出里就有，任务包那节节选漏了第二行）→ [issue #23](https://github.com/wzxsdf/seakeep/issues/23)，建议单独一个小 PR
 - **价格表 JSON 重复键静默「后者胜」（T2.4b 实现期发现；任务包「严格校验」清单没覆盖，未处理）**：`{"input":1,"input":2}` 被 `encoding/json` 取 2——现有校验防的是拼错与缺项，不是复制粘贴出重复键 → [issue #24](https://github.com/wzxsdf/seakeep/issues/24)
 - T2.3 审查 nit-2：usage/failures 的 --days 无上界（--days 100000 语义只是「since 很早」，保留期已清理，无害）——已记录，无需处理
-- **PR #20（主线杂项，非任务包；2026-12-19 合并 → `588e281`）**：C2 契约测试抗 CI 噪声——2026-12-16 macos CI 单点红（`TestContract_C2_StreamNotBuffered` 的 5 ms 绝对阈值把 runner 调度噪声误判成「网关缓冲流」，本地实测滞后 max 1.2 ms）；失败线改为从被测属性推导（一个帧间隔 + 相邻到达交错断言），不删不跳过契约测试，§8.3 已在 PR 置顶披露；时间敏感家族第 4 例已入 gotchas
-- **main 合并后 CI 单点红（2026-12-21 落账时发现；不在任何任务包内，未处理，修法留给人定）**：PR #21 的合并提交 `7ebe543` 在 ubuntu 的 `make check` 红——`TestPump_ParityWithReverseProxy`（T1.5 对拍测试）客户端读到 `unexpected EOF`；同一棵树的下一提交 `426a5e7`（只多文档）四门全绿。已复现并定到根因（临时诊断文件已删、未入库）：标准库 `httputil.ReverseProxy` 把入站请求体**流式**交给 Transport 的 writeLoop，writeLoop「读到 EOF」与「关闭请求体」之间有个微秒级窗口；上游若在窗口内应答、ReverseProxy 开始向客户端写响应头，`http.Server` 会按历史行为丢弃（关闭）未关闭的请求体，writeLoop 随即读到 `invalid Read on closed Body` 并关闭上游连接，ReverseProxy 中止客户端响应。只有上游在收到请求体后微秒级应答才撞得上——所以只在「进程内假上游 + `-race`」的测试里偶发：本地 `-race -count=400` 复现 1 次（落在 ReverseProxy 那一腿），单独高频重放那一腿在第 836 / 12916 次复现；每轮新建服务器的形态 1000 轮未复现。那一腿不经过本仓库代码；生产路径理论上同构，但真实上游不可能微秒级应答。**建议单独一个小 PR**：让对拍基准那一腿不再流式转发入站请求体（包一层先读完再交给 ReverseProxy）；改既有测试须 §8.3 披露。**2026-12-22 复发（第二次）**：PR #27 合并提交 `cc9a276` 的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `7afc3cf` 的 ubuntu 上绿（13 分钟后）——与诊断的微秒级窗口竞态一致；M3 每次合并都可能咬到，**修复拍板的紧迫性升级**。**第 3 次复发（2026-12-23）**：`aab873f`（T3.3 草案，纯 docs）的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `779dd92` 的 ubuntu 上刚全绿——三次复发坐实「M3 每次合并都可能咬到」，本项为当前最高优先级待拍板
+- **PR #20（主线杂项，非任务包；2026-12-19 合并 → `588e281`）**：C2 契约测试抗 CI 噪声——2026-12-16 macos CI 单点红（`TestContract_C2_StreamNotBuffered` 的 5 ms 绝对阈值把 runner 调度噪声误判成「网关缓冲流」，本地实测滞后 max 1.2 ms）；失败线改为从被测属性推导（一个帧间隔 + 相邻到达交错断言），不删不跳过契约测试，§8.3 已在 PR 置顶披露；时间敏感家族第 4 例已入 gotchas。**同族复发（2027-01-01）**：泵版 `TestPump_ForwardsEachEventImmediately`（pump_test.go，同一 5ms 绝对阈值、未随 PR #20 一并改）在 [PR #39](https://github.com/wzxsdf/seakeep/pull/39) CI macos 首跑发作（帧 5 滞后 7.7ms；同一 run 修复提交的 macos 25s 绿——flake 未复发，时间敏感家族第 7 例）——修法照搬 PR #20 推导线（失败线从被测属性推导），改既有测试须 §8.3 获批，记录待拍板
+- **main 合并后 CI 单点红（2026-12-21 落账时发现；不在任何任务包内，未处理，修法留给人定）**：PR #21 的合并提交 `7ebe543` 在 ubuntu 的 `make check` 红——`TestPump_ParityWithReverseProxy`（T1.5 对拍测试）客户端读到 `unexpected EOF`；同一棵树的下一提交 `426a5e7`（只多文档）四门全绿。已复现并定到根因（临时诊断文件已删、未入库）：标准库 `httputil.ReverseProxy` 把入站请求体**流式**交给 Transport 的 writeLoop，writeLoop「读到 EOF」与「关闭请求体」之间有个微秒级窗口；上游若在窗口内应答、ReverseProxy 开始向客户端写响应头，`http.Server` 会按历史行为丢弃（关闭）未关闭的请求体，writeLoop 随即读到 `invalid Read on closed Body` 并关闭上游连接，ReverseProxy 中止客户端响应。只有上游在收到请求体后微秒级应答才撞得上——所以只在「进程内假上游 + `-race`」的测试里偶发：本地 `-race -count=400` 复现 1 次（落在 ReverseProxy 那一腿），单独高频重放那一腿在第 836 / 12916 次复现；每轮新建服务器的形态 1000 轮未复现。那一腿不经过本仓库代码；生产路径理论上同构，但真实上游不可能微秒级应答。**建议单独一个小 PR**：让对拍基准那一腿不再流式转发入站请求体（包一层先读完再交给 ReverseProxy）；改既有测试须 §8.3 披露。**2026-12-22 复发（第二次）**：PR #27 合并提交 `cc9a276` 的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `7afc3cf` 的 ubuntu 上绿（13 分钟后）——与诊断的微秒级窗口竞态一致；M3 每次合并都可能咬到，**修复拍板的紧迫性升级**。**第 3 次复发（2026-12-23）**：`aab873f`（T3.3 草案，纯 docs）的 ubuntu 再次单点红（同测试）；同一 Go 代码树在 `779dd92` 的 ubuntu 上刚全绿——三次复发坐实「M3 每次合并都可能咬到」，本项为当前最高优先级待拍板。**第 4 次复发（2027-01-01）**：[PR #39](https://github.com/wzxsdf/seakeep/pull/39) head `ac4433d` 的 ubuntu 首跑红（run `53027268671`，同测试）——同 run macos/windows/cross 绿；失败作业按纪律补跑一次绿（2m34s）留痕，PR 四门全绿。本 PR 的 Go 树改动（dispatch 接线）与该测试无交集（竞态在测试本地对拍腿，已诊断）；「每次合并都可能咬到」持续兑现
 - **T2.2 吞吐归因更正（2026-12-20，T2.4a 计划期探针）**：1352 行/秒的瓶颈是「多行 VALUES + 编号占位符 `?N`」的语句形态，不是 modernc 的 INSERT 本身——逐行（预编译）插入快约 45 倍（本机探针，非基准）→ **T2.4a 已重测：37.6k–48.7k 行/秒（三轮基准），T6.1 基线以任务包证据节为准**
 - **T2.4a 实现期更正（2026-12-20）**：任务包初稿判定「`TestMigrate_UpgradeToPlaceholderV2` / `TestMigrate_ReopenViaMigrateOnlyRunsNew` 不受生产 v2 影响」有误——两测试第一步都用生产清单建库，清单到 v2 后占位 v2 被按版本号跳过。教训：给「既有测试是否受影响」下结论前，把清单真的改掉跑一遍
 
