@@ -33,7 +33,7 @@
 | T3.5 | done | 2026-12-27 | a 段（[PR #34](https://github.com/wzxsdf/seakeep/pull/34) → `fd2b100`）+ b 段（[PR #35](https://github.com/wzxsdf/seakeep/pull/35) → `442bcaa`）双 Approve 合并；b 段 minor-1 偏差声明/minor-2 数字勘正合并前完成，nit-1/nit-2 记挂账（见 [T3.5.md](T3.5.md)） |
 | T3.6 | done | 2026-12-27 | a 段（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`；审查 Request changes、major-1 合并前修复）+ b 段（[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`；审查 Approve 合并前零动作）合并；facts.md 待复核 3 复核随 b 段交付；TPM 口径精确对齐挂 #32（见 [T3.6.md](T3.6.md)） |
 | T3.7 | ✅ done | 2026-12-28 | a 段 ✅（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`）+ b 段 ✅（[PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`，2027-01-01，审查双 Approve 合并前零动作）——跨层重试治理（算法面 + dispatch 接线 + 并入挂账三件 + 观测 + `--retry-govern` + serve 冒烟 E3 端到端 16 ≪ 40）；**M3 8/8 收口**（见 [T3.7.md](T3.7.md)） |
-| T4.1 | implementing | 2027-01-01 | a 段 ✅（[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445`，2027-01-01 merge，审查 Approve 合并前零动作）——OTLP 解码层；**b 段 🔧** serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 + 往返真实形态 + 冒烟已开工（见 [T4.1.md](T4.1.md)） |
+| T4.1 | implementing | 2027-01-01 | a 段 ✅（[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445`）——OTLP 解码层；**b 段 🔧 in review（[PR #41](https://github.com/wzxsdf/seakeep/pull/41)）**——serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 + SDK 往返到库 + 真实二进制冒烟六相（见 [T4.1.md](T4.1.md)） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
