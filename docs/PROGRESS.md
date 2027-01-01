@@ -11,8 +11,9 @@
 > 会话答复末尾必须附带下方「审查与对抗」节里**当前待审项的提示词原文**，让人一眼看到
 > 「需要审查了」并可直接取用发起审查。
 >
-> 最后更新：2027-01-01（**T3.7 ✅ 整体 done——b 段 [PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`（审查 Approve 合并前零动作：三专项全过——恰一次纪律逐点核清 / recover 两形态 + `Probes=1` 判别器 / `--retry-govern` 零改动专测 + E3 端到端 16≪40 逐字复现 counter 9·attempts 16；六变异全红逐字、五相冒烟复现间隔闸 [510,501,500]ms、四包 coverage 逐字；nit×3 记录项随落账入账），a 段 [PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`；合并提交 CI 四门绿 3m2s）——**M3 ✅ done 8/8，里程碑收口**（出口标志复核 + tag `v0.3` 待人）；
-> **下一步 M4 T4.1 OTLP 接收——任务包已代笔（[docs/tasks/T4.1.md](tasks/T4.1.md)）待批准，批准前不写代码**；
+> 最后更新：2027-01-02（**T4.1a 🔧 in review——[PR #40](https://github.com/wzxsdf/seakeep/pull/40) 已开出**（OTLP 解码层：三信号 × 双编码 → 封顶模型；红 `c15aba1` → 绿 `736aef8`，实现 +535/−1；变异 3/3 逐字红、`-race -count=10` 绿、fuzz 30s 81.4 万次 0 失败、覆盖 84.3%、六门绿、demo 冒烟六相全中；**protojson bytes=base64 与 OTLP JSON 规范 hex 的分歧实锤入 facts.md**；依赖增量 proto/otlp v1.11.0 生产 + otel SDK 仅测试——白名单在案）；
+> 原 2027-01-01 记录：**T3.7 ✅ 整体 done——b 段 [PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`（审查 Approve 合并前零动作：三专项全过——恰一次纪律逐点核清 / recover 两形态 + `Probes=1` 判别器 / `--retry-govern` 零改动专测 + E3 端到端 16≪40 逐字复现 counter 9·attempts 16；六变异全红逐字、五相冒烟复现间隔闸 [510,501,500]ms、四包 coverage 逐字；nit×3 记录项随落账入账），a 段 [PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`；合并提交 CI 四门绿 3m2s）——**M3 ✅ done 8/8，里程碑收口**（出口标志复核 + tag `v0.3` 待人）；
+> **M4 T4.1 口径与拆段已批准（2027-01-01「按照推荐执行」）**；b 段（serve `--otlp-listen` 装配 + 总线三 Kind + store v4 + 往返真实形态 + 冒烟）随 a 段合并后开；
 > windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 4 次复发**，见挂账——**当前最高优先级待拍板**）两案仍待拍板；
 > 真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
 
@@ -139,8 +140,9 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
 
-1. **批准 M4 T4.1 OTLP 接收任务包**（[docs/tasks/T4.1.md](tasks/T4.1.md)，2027-01-01 代笔——口径带建议值待人拍板，
-   批准前不写代码）。
+1. **审查并合并 T4.1a**（[PR #40](https://github.com/wzxsdf/seakeep/pull/40)）——OTLP 解码层（三信号 × 双编码 →
+   封顶模型 + Consumer 形状 + 400/415 错误面；零接线）。合并只由人完成；合并后 b 段开工
+   （serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 + 往返真实形态 + 真实二进制冒烟）。
 2. **M3 出口标志复核 + tag `v0.3`（人）**：八任务全部合并（T3.1 → T3.7 见状态总表）；比照 M1/M2 形态
    （真实二进制冒烟复核 → 证据摘要进 tag 注释）。
 3. **两案待拍板**（挂账区）：`TestPump_ParityWithReverseProxy` 竞态修复（**已第 4 次复发，最高优先级**）与泵测 5ms
@@ -151,7 +153,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 5. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) /
    [#32](https://github.com/wzxsdf/seakeep/issues/32)（配置校验 nit-2）小 PR 留人定。
 
-### 启动指令（当前任务：M4 T4.1 OTLP 接收——任务包代笔待批准）
+### 启动指令（当前任务：M4 T4.1 OTLP 接收——a 段 PR #40 待人审查合并）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -166,27 +168,28 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
    internal/hub/store（迁移器/批量写/只读事务——v4 迁移与订阅形态的落点）；internal/telemetry
    （有界事件总线——下游）
 
-当前状态：M3 ✅ 8/8 收口（T3.7b → `f7834e5`）；M4 T4.1 任务包已代笔待批准。本次按情形做：
-（a）T4.1 任务包待批准 → 人拍板口径与拆段（「按照建议执行」）→ 实现会话开工（红先行 → 绿 → 变异 →
-     `-race -count=10` → `make check` → 真实二进制冒烟 → 开 PR；改既有测试须 §8.3 获批）。
-（b）T4.1 PR 待审/在审 → 审查（下方「审查与对抗」）；审查通过由人合并。
-（c）T4.1 审查有修订意见 → 实现会话在任务分支处置后重推。
-（d）T4.1 已合并 → 落账 → T4.2 trace 续接开工（拆段口径随 T4.1 一并拍或另行代笔）。
-（e）人复核 M3 出口标志 → 打 tag `v0.3`（比照 M1/M2：真实二进制冒烟 + 证据摘要进 tag 注释）。
-（f）人拍板 Pump 竞态修复 / 泵测 5ms 阈值 / windows TTFT（挂账区）→ 单独小 PR 走（不在 T4.1 包内）。
-（g）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
-（h）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
+当前状态：a 段已实现并开出 [PR #40](https://github.com/wzxsdf/seakeep/pull/40)（红 `c15aba1` → 绿 `736aef8` → 证据提交）。本次按情形做：
+（a）a 段 PR 待审/在审 → 审查（下方「审查与对抗」）；审查通过由人合并。
+（b）a 段审查有修订意见 → 实现会话在 t/T4.1-otlp 分支处置后重推（不改验收口径；改既有测试须 §8.3 获批）。
+（c）a 段已合并 → a 段落账 → b 段开工（分支 t/T4.1-wiring：serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 +
+     保留期覆盖 + 往返真实形态 + 真实二进制冒烟；验收 2 真实 Claude Code 导出由人跑挂账）。
+（d）人复核 M3 出口标志 → 打 tag `v0.3`（比照 M1/M2：真实二进制冒烟 + 证据摘要进 tag 注释）。
+（e）人拍板 Pump 竞态修复 / 泵测 5ms 阈值 / windows TTFT（挂账区）→ 单独小 PR 走（不在 T4.1 包内）。
+（f）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
+（g）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；当前待审：**无——M3 全清；M4 T4.1 PR 开出后由看板回填提交切待审并定稿下方提示词**。T3.7 双段已审合并（a：Approve → `caa7d08f`；b：Approve → `f7834e5`）；T3.6 双段已审合并（a：Request changes → major-1 合并前修复 → `9226549`；b：Approve → `e4c1e82`））
+### 审查与对抗（合并前做；当前待审：**T4.1a / [PR #40](https://github.com/wzxsdf/seakeep/pull/40)**。M3 全清——T3.7 双段已审合并（a：Approve → `caa7d08f`；b：Approve → `f7834e5`）；T3.6 双段已审合并（a：Request changes → major-1 合并前修复 → `9226549`；b：Approve → `e4c1e82`））
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T4.1.md 的验收与证据节，审查 T4.1 的 PR #__（#号随看板回填提交定稿；含置顶 §8.3 与真实二进制冒烟固定节——以干净 HEAD 构建复跑）。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T4.1.md 的验收与证据节（a 段部分），审查 T4.1a 的 [PR #40](https://github.com/wzxsdf/seakeep/pull/40)（含置顶 §8.3 与真实二进制冒烟固定节——以干净 HEAD 构建复跑）。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
-重点：① 往返测试（OpenTelemetry Go SDK exporter → 本接收端完整还原，进程内不联网）；② protobuf/JSON 双编码与非法请求体 400（且不影响后续请求——解码器 fuzz）；③ delta/cumulative 两种指标时间性入库与 v4 迁移；④ 只听回环与「遥测绝不影响请求」边界（ADR-0010）。
+重点：① 往返测试的真实性（SDK exporter 真实字节 → 解码完整还原；三 exporter 进程内不联网）；
+② 封顶契约（body 1 KiB / attrs 256×(256/512) / 桶 64——截断如实计数，变异 M2 钉住）与 protojson bytes=base64 分歧的处置（facts.md 在案）；
+③ 验收 4 的错误面（ErrInvalid/415 分层、零共享可变态、fuzz 覆盖）与依赖增量（proto/otlp v1.11.0 钉版理由——v1.12 拆包）。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
 【对抗者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是对抗者，唯一任务是写新测试让实现失败：
@@ -204,7 +207,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
 | M2 看得见 | v0.2 | ✅ **done（2026-12-21，5/5：T2.1–T2.5 全部合并，T2.5b → `dc8aa1c`）——出口标志已复核（2026-12-22 真实二进制冒烟）、tag `v0.2` → `a2bc543`** |
 | M3 扛得住 + 验得了 | v0.3 | ✅ **done（2027-01-01，8/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`；T3.6 ✅ → `9226549`+`e4c1e82`；T3.7 ✅ → `caa7d08f`+`f7834e5`）——出口标志复核 + tag `v0.3` 待人** |
-| M4 串得起来 | v0.4 | 未开始 |
+| M4 串得起来 | v0.4 | 🔧 **进行中（T4.1 a 段 in review：[PR #40](https://github.com/wzxsdf/seakeep/pull/40)）** |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
 
