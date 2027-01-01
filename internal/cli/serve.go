@@ -70,6 +70,10 @@ type ServeOptions struct {
 	PerSessionInflight int
 	RPM                int
 	TPM                int
+
+	// T3.7b 口径 6：跨层重试治理，默认启用；--retry-govern=false 一键回退（单
+	// flag；参数本体不进 flag——Defaults() 即生产值，随配置治理 #32）。
+	RetryGovern bool
 }
 
 func (o ServeOptions) listen() string {
@@ -163,6 +167,9 @@ func serveLogHandler(lg *slog.Logger) telemetry.Handler {
 		}
 		if e.Err != "" {
 			attrs = append(attrs, "err", e.Err)
+		}
+		if len(e.Routes) > 0 {
+			attrs = append(attrs, "routes", strings.Join(e.Routes, ",")) // T3.7b 口径 7
 		}
 		if e.Err != "" || e.Status >= 500 {
 			lg.Warn("request_done", attrs...)
@@ -320,6 +327,63 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 		}
 	}
 
+	// T3.7b：跨层重试治理装配（口径 6：默认启用，--retry-govern=false 一键回退）。
+	// 识别面（Tracker）+ 执行面（Storm 放行闸）+ 预算注入（RetryFactoryFor——同一
+	// 配置只换总尝试数）+ 观测：识别走 counter+事件（OnClientRetry）、风暴转移走
+	// gauge+事件（OnTransition 同步更新不经总线——总线会丢弃，指标必须准，
+	// circuit.WireTelemetry 同款纪律）。会话键三级回退复用 SessionKeyFunc 一条链。
+	if opts.RetryGovern {
+		proxy.Tracker = retry.NewTracker(retry.TrackerConfig{}, nil)
+		// 会话键独立于限流装配（识别的「同一会话」判据）——限流未启用时也要有。
+		if proxy.SessionKeyFunc == nil {
+			proxy.SessionKeyFunc = func(h http.Header, meta anthropic.RequestMeta) string {
+				id, _ := resolveSessionFrom(h, meta)
+				return id
+			}
+		}
+		storm, err := ratelimit.NewStorm(ratelimit.DefaultStormConfig(), nil)
+		if err != nil {
+			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
+			return nil, nil, fmt.Errorf("serve: %w", err)
+		}
+		storm.OnTransition = func(up string, active bool) {
+			if active {
+				metrics.StormActive().Inc()
+			} else {
+				metrics.StormActive().Dec()
+			}
+			bus.Publish(telemetry.Event{
+				Kind:        telemetry.KindStorm,
+				Time:        time.Now(),
+				Upstream:    up,
+				StormActive: active,
+			})
+		}
+		proxy.Storm = storm
+		proxy.RetryBaseAttempts = retryAttempts
+		proxy.RetryFactoryFor = func(maxAttempts int) core.RetryController {
+			rc, err := newRetryController(maxAttempts, retryBudget, serveClock{})
+			if err != nil {
+				return nil // 同配置只换 attempts，装配期已校验（不可达）
+			}
+			return rc
+		}
+		proxy.OnClientRetry = func(sessionKey, fingerprint string, count int, lastFailed string) {
+			metrics.ClientRetryDetected().Inc()
+			bus.Publish(telemetry.Event{
+				Kind:             telemetry.KindClientRetry,
+				Time:             time.Now(),
+				Fingerprint:      fingerprint,
+				SessionID:        capKey(sessionKey),
+				ClientRetryCount: count,
+				Upstream:         capKey(lastFailed),
+			})
+		}
+	}
+
 	proxy.Timeouts = timeouts
 	proxy.RetryFactory = func() core.RetryController {
 		rc, err := newRetryController(retryAttempts, retryBudget, serveClock{})
@@ -451,6 +515,7 @@ func (a *recordAdapter) done(info core.RequestInfo) {
 		ToolsTotal:         facts.Tools.Total,
 		MessageHashes:      facts.Messages.Hashes,
 		MessageTotal:       facts.Messages.Total,
+		Routes:             attemptRouteStrings(info.Routes), // T3.7b 口径 7：进事件与日志字段，不进库列
 	})
 	if a.rec == nil {
 		return
@@ -491,6 +556,19 @@ func errSummary(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// attemptRouteStrings 把逐 attempt 路由压成 "host:reason" 字符串列表（T3.7b 口径 7）：
+// 事件与日志字段承载（高基数不进标签；store 不消费——不进库列）。nil 安全。
+func attemptRouteStrings(rs []core.AttemptRoute) []string {
+	if len(rs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Upstream+":"+r.Reason)
+	}
+	return out
 }
 
 // 装配层封顶（T2.4a）：键 256 字节、工具引用列表各 256 项。头与上游响应都是不可信
@@ -588,6 +666,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().IntVar(&opts.PerSessionInflight, "per-session-inflight", 0, "每会话并发上限（0 = 不启用；防单 Agent 饿死其它 Agent；T3.6b）")
 	cmd.Flags().IntVar(&opts.RPM, "rpm", 0, "每上游×密钥每分钟请求数（0 = 不启用；令牌桶；T3.6b）")
 	cmd.Flags().IntVar(&opts.TPM, "tpm", 0, "每上游每分钟 token 预算（0 = 不启用；预扣-结算冲正；T3.6b）")
+	cmd.Flags().BoolVar(&opts.RetryGovern, "retry-govern", true, "跨层重试治理（客户端重试识别→attempt 预算衰减 + 优先换上游 + 429 风暴抑制排队放行；--retry-govern=false 一键回退；T3.7b）")
 	return cmd
 }
 

@@ -91,7 +91,22 @@ func (r *Registry) Breaker(up *url.URL, model string) *circuit.Breaker {
 // 探测位（half_open 或冷却到期的 open）算可用；全不可用 → ErrAllOpen。
 // 主恢复即切回——选择器零状态，不记录「当前活跃上游」。
 func (r *Registry) Pick(model string) (*url.URL, Reason, error) {
+	return r.pickFiltered(model, "")
+}
+
+// PickAvoid 与 Pick 同构，但跳过 Host == avoid 的上游（T3.7b 口径 4「优先换上游」
+// 的落点：识别为客户端重试的请求不再撞同一个刚失败的上游）。偏好不是硬约束：
+// 避免项之外全不可用时退化为 Pick 本体（可用性优先），全开照常 ErrAllOpen；
+// avoid 为空串等价 Pick。
+func (r *Registry) PickAvoid(model, avoid string) (*url.URL, Reason, error) {
+	return r.pickFiltered(model, avoid)
+}
+
+func (r *Registry) pickFiltered(model, avoid string) (*url.URL, Reason, error) {
 	for i, up := range r.upstreams {
+		if avoid != "" && up.Host == avoid {
+			continue
+		}
 		b := r.Breaker(up, model)
 		if !b.Available() {
 			continue
@@ -104,6 +119,10 @@ func (r *Registry) Pick(model string) (*url.URL, Reason, error) {
 		default:
 			return up, ReasonFailoverOpen, nil
 		}
+	}
+	if avoid != "" {
+		// 偏好退化为 Pick：避免项是最后可用的上游时，发给它好过硬失败。
+		return r.Pick(model)
 	}
 	min := time.Duration(math.MaxInt64)
 	for _, up := range r.upstreams {
