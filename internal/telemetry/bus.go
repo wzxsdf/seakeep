@@ -32,6 +32,15 @@ const KindClientRetry Kind = "client_retry"
 // 上游进 Upstream 字段不进标签；方向在 StormActive。
 const KindStorm Kind = "storm"
 
+// KindOtlpLog / KindOtlpMetric / KindOtlpSpan 是 Agent 自报的 OTLP 三信号（T4.1b）：
+// hub/otlp 解码 → 总线 → store v4 三表。载荷进 OtlpLog/OtlpMetric/OtlpSpan 专列
+// （恰一非 nil）；attrs 封顶在解码层完成（T4.1a），装配层只搬运。
+const (
+	KindOtlpLog    Kind = "otlp_log"
+	KindOtlpMetric Kind = "otlp_metric"
+	KindOtlpSpan   Kind = "otlp_span"
+)
+
 // Event 是总线上的一个遥测事件（设计 §5 统一事件模型的首批落地）。
 // **元数据专列，没有正文**：总线内存必须有界（请求/响应体可达 32 MiB/条，进队列
 // 等于无界内存），且「默认不存内容」（AGENTS 不可协商项 4）的防线不因遥测松动。
@@ -113,6 +122,71 @@ type Event struct {
 	ToolsTotal    int
 	MessageHashes []string
 	MessageTotal  int
+
+	// T4.1b OTLP 三信号载荷（恰一非 nil；nil = 非 OTLP 事件）。字段与 hub/otlp
+	// 的封顶模型一一对应（时间戳是上游给的 unix nano，原样入库不换算）。
+	OtlpLog    *OtlpLogRecord
+	OtlpMetric *OtlpMetricPoint
+	OtlpSpan   *OtlpSpanRecord
+}
+
+// OtlpAttr 是 OTLP 属性键值（解码层已标量化渲染 + 封顶；telemetry 自有类型，
+// 本包不 import hub/otlp——依赖方向）。
+type OtlpAttr struct {
+	Key   string
+	Value string
+}
+
+// OtlpLogRecord 是一条 Agent 自报日志（元数据专列：body 已在解码层截断至 1 KiB）。
+type OtlpLogRecord struct {
+	Ts             int64 // 上游事件时刻（unix nano；0 = 未带，如实存 0）
+	ObservedTs     int64
+	SeverityText   string
+	SeverityNumber int32
+	Body           string
+	BodyTruncated  bool
+	Attrs          []OtlpAttr
+	DroppedAttrs   int
+	TraceID        string
+	SpanID         string
+	ServiceName    string
+}
+
+// OtlpMetricPoint 是一个指标数据点（Temporality 是验收 3 的字段落点）。
+type OtlpMetricPoint struct {
+	Name             string
+	Description      string
+	Unit             string
+	Kind             string // gauge / sum / histogram
+	Temporality      string // delta / cumulative / unspecified
+	IsMonotonic      bool
+	StartTs          int64
+	Ts               int64
+	Value            float64
+	Count            int64
+	Sum              float64
+	Min, Max         float64
+	HasMinMax        bool
+	BucketCounts     []uint64
+	BucketsTruncated bool
+	Attrs            []OtlpAttr
+	ServiceName      string
+}
+
+// OtlpSpanRecord 是一个 beta 链路 Span。
+type OtlpSpanRecord struct {
+	Ts           int64
+	StartTs      int64
+	EndTs        int64
+	TraceID      string
+	SpanID       string
+	ParentSpanID string
+	Name         string
+	Kind         string
+	Status       string
+	Attrs        []OtlpAttr
+	DroppedAttrs int
+	ServiceName  string
 }
 
 // ToolUse 是一条 tool_use 的身份（telemetry 自有类型——Event 保持自足扁平，

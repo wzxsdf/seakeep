@@ -22,6 +22,7 @@ import (
 	"github.com/wzxsdf/seakeep/internal/gateway/ratelimit"
 	"github.com/wzxsdf/seakeep/internal/gateway/retry"
 	"github.com/wzxsdf/seakeep/internal/gateway/route"
+	"github.com/wzxsdf/seakeep/internal/hub/otlp"
 	"github.com/wzxsdf/seakeep/internal/hub/store"
 	"github.com/wzxsdf/seakeep/internal/protocol/anthropic"
 	"github.com/wzxsdf/seakeep/internal/record"
@@ -35,7 +36,11 @@ import (
 const (
 	defaultServeListen   = "127.0.0.1:8787"
 	defaultServeUpstream = "https://api.anthropic.com"
+	defaultOTLPListen    = "127.0.0.1:4318" // 01 §配置示例同值
 	serveShutdownGrace   = 10 * time.Second
+
+	// maxOTLPBodyBytes 是 OTLP 请求体上限（与代理请求体上限同量级；超限 413）。
+	maxOTLPBodyBytes = int64(32 << 20)
 )
 
 // ServeOptions 是 serve 的装配参数（flag → opts → assembleServe → runServe）。
@@ -74,6 +79,10 @@ type ServeOptions struct {
 	// T3.7b 口径 6：跨层重试治理，默认启用；--retry-govern=false 一键回退（单
 	// flag；参数本体不进 flag——Defaults() 即生产值，随配置治理 #32）。
 	RetryGovern bool
+
+	// T4.1b：OTLP 接收监听地址（01 §配置示例同值 127.0.0.1:4318）；空串显式
+	// 关闭；非回环装配期拒绝（AGENTS 不可协商项 5）。
+	OTLPListen string
 }
 
 func (o ServeOptions) listen() string {
@@ -431,7 +440,94 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", metrics.Handler()) // 网关本地应答，不透传上游（验收 2）
 	mux.Handle("/", proxy)
-	return mux, closers, nil
+
+	// T4.1b：OTLP 接收端（默认 127.0.0.1:4318；空串关闭）。独立 handler——绝不挂
+	// 主 mux（/v1/* 路径空间属于透传代理，OTLP 路径挂上去会被转发给上游）。启用时
+	// 经总线消费（解码 → KindOtlpLog/Metric/Span → store v4 三表）。
+	var otlpH http.Handler
+	if opts.OTLPListen != "" {
+		if !isLoopbackListen(opts.OTLPListen) {
+			_ = bus.Close()
+			if dataStore != nil {
+				_ = dataStore.Close()
+			}
+			return nil, nil, fmt.Errorf("serve: otlp-listen %s 不是回环地址——OTLP 接收默认只听本机（AGENTS 不可协商项 5）", opts.OTLPListen)
+		}
+		otlpH = otlpMux(otlp.NewBusConsumer(bus))
+	}
+	return serveHandlers{proxy: mux, otlp: otlpH}, closers, nil
+}
+
+// serveHandlers 是装配产物：主 handler（mux）+ 可选的 OTLP 接收 handler（type
+// assertion 取用——assembleServe 签名零变化）。ServeHTTP 只代理主面。
+type serveHandlers struct {
+	proxy http.Handler
+	otlp  http.Handler // nil = OTLP 未启用
+}
+
+func (h serveHandlers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.proxy.ServeHTTP(w, r)
+}
+
+// OTLPHandler 返回 OTLP 接收 handler（nil = 未启用；runServe 据此起第二 server）。
+func (h serveHandlers) OTLPHandler() http.Handler { return h.otlp }
+
+// otlpMux 构造 OTLP 三端点（POST /v1/logs|metrics|traces）：解码错误面按 a 段
+// 分层映射——ErrInvalid→400、ErrUnsupportedContentType→415、其余 500（bus 恒不
+// 失败，500 是防御分支）；body 限长 32 MiB（超限 413）。
+func otlpMux(c otlp.Consumer) http.Handler {
+	mux := http.NewServeMux()
+	handle := func(signal string, consume func(ctx context.Context, body []byte, ct string) error) {
+		mux.HandleFunc(signal, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, maxOTLPBodyBytes+1))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) > maxOTLPBodyBytes {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			if err := consume(r.Context(), body, r.Header.Get("Content-Type")); err != nil {
+				switch {
+				case errors.Is(err, otlp.ErrUnsupportedContentType):
+					w.WriteHeader(http.StatusUnsupportedMediaType)
+				case errors.Is(err, otlp.ErrInvalid):
+					w.WriteHeader(http.StatusBadRequest)
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+	}
+	handle("/v1/logs", func(ctx context.Context, body []byte, ct string) error {
+		req, err := otlp.DecodeLogs(body, ct)
+		if err != nil {
+			return err
+		}
+		return c.ConsumeLogs(ctx, req)
+	})
+	handle("/v1/metrics", func(ctx context.Context, body []byte, ct string) error {
+		req, err := otlp.DecodeMetrics(body, ct)
+		if err != nil {
+			return err
+		}
+		return c.ConsumeMetrics(ctx, req)
+	})
+	handle("/v1/traces", func(ctx context.Context, body []byte, ct string) error {
+		req, err := otlp.DecodeTraces(body, ct)
+		if err != nil {
+			return err
+		}
+		return c.ConsumeTraces(ctx, req)
+	})
+	return mux
 }
 
 // recordAdapter 是请求级 hook 的装配适配：同步录制 + 异步遥测（双路口径）。
@@ -667,6 +763,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().IntVar(&opts.RPM, "rpm", 0, "每上游×密钥每分钟请求数（0 = 不启用；令牌桶；T3.6b）")
 	cmd.Flags().IntVar(&opts.TPM, "tpm", 0, "每上游每分钟 token 预算（0 = 不启用；预扣-结算冲正；T3.6b）")
 	cmd.Flags().BoolVar(&opts.RetryGovern, "retry-govern", true, "跨层重试治理（客户端重试识别→attempt 预算衰减 + 优先换上游 + 429 风暴抑制排队放行；--retry-govern=false 一键回退；T3.7b）")
+	cmd.Flags().StringVar(&opts.OTLPListen, "otlp-listen", defaultOTLPListen, "OTLP 接收监听地址（默认 127.0.0.1:4318；置空关闭；只允许回环；T4.1b）")
 	return cmd
 }
 
@@ -685,6 +782,21 @@ func runServe(ctx context.Context, out io.Writer, opts ServeOptions) error {
 		return fmt.Errorf("serve: 监听 %s: %w", opts.listen(), err)
 	}
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+
+	// T4.1b：OTLP 接收第二 server（未启用即无此 server——零改动形态）。与主面
+	// 同生命周期：同启同停（Shutdown 宽限共享）。
+	var otlpSrv *http.Server
+	if op, ok := handler.(interface{ OTLPHandler() http.Handler }); ok {
+		if oh := op.OTLPHandler(); oh != nil {
+			oln, lerr := net.Listen("tcp", opts.OTLPListen)
+			if lerr != nil {
+				return fmt.Errorf("serve: 监听 OTLP %s: %w", opts.OTLPListen, lerr)
+			}
+			otlpSrv = &http.Server{Handler: oh, ReadHeaderTimeout: 10 * time.Second}
+			go func() { _ = otlpSrv.Serve(oln) }()
+			defer func() { _ = otlpSrv.Close() }()
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
