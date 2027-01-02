@@ -11,12 +11,12 @@
 > 会话答复末尾必须附带下方「审查与对抗」节里**当前待审项的提示词原文**，让人一眼看到
 > 「需要审查了」并可直接取用发起审查。
 >
-> 最后更新：2027-01-02（**T4.1b 🔧 in review——[PR #41](https://github.com/wzxsdf/seakeep/pull/41) 已开出**（serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 + 保留期覆盖 + SDK 往返真实形态到库；红 `52789b3` +477（9 测试）→ 绿 +508/−2；变异 3/3 逐字红、`-race -count=10` 四包绿、make check 六门绿、**真实二进制冒烟六相全中**——4318 监听 + SDK 样本入库 + span/metric×2（cumulative+delta）/log 字段核对）；
+> 最后更新：2027-01-02（**T4.1 ✅ 整体 done——b 段 [PR #41](https://github.com/wzxsdf/seakeep/pull/41) → `3a19d1b`（merge；审查 Approve 合并前零动作——三专项全过：① serve 装配安全边界（独立 handler 不挂主 mux 专测 + 审查者线上 502 实证）② store v4（同事务批量 + 惰性预编译 + 保留期 M1 牙 + v4.sql 只 CREATE 旧库升级无损）③ 五层错误面 + busConsumer 恒 nil + SDK 端到端专测；三变异全红、四包 coverage 逐字、冒烟 schema_version=4 + 三表行逐字复现；唯一 nit-1 记录性（Pump 竞态第 4 次 + 5ms flake，见挂账）；合并提交 CI 四门绿 4m21s**）；
 > 上一条：**T4.1a ✅ done——[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445`（审查 Approve 合并前零动作；nit-1 已随落账兑现）**；
 > 原 2027-01-01 记录：**T3.7 ✅ 整体 done——b 段 [PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`（审查 Approve 合并前零动作：三专项全过——恰一次纪律逐点核清 / recover 两形态 + `Probes=1` 判别器 / `--retry-govern` 零改动专测 + E3 端到端 16≪40 逐字复现 counter 9·attempts 16；六变异全红逐字、五相冒烟复现间隔闸 [510,501,500]ms、四包 coverage 逐字；nit×3 记录项随落账入账），a 段 [PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`；合并提交 CI 四门绿 3m2s）——**M3 ✅ done 8/8，里程碑收口**（出口标志复核 + tag `v0.3` 待人）；
-> **M4 1/6（T4.1a ✅ → `0f96445`）**；
+> **M4 2/6（T4.1 ✅ → `0f96445`+`3a19d1b`；T4.2 任务包待建）**；
 > windows TTFT 修复 A/B、`TestPump` 竞态修复（**已第 4 次复发**，见挂账——**当前最高优先级待拍板**）两案仍待拍板；
-> 真实会话×3（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态）仍待人跑）
+> 真实会话×4（E5 回填、T3.2 验收 4、T3.3 验收 3 真实客户端形态、T4.1 验收 2 真实 Claude Code OTel 导出）仍待人跑）
 
 ## 一句话状态
 
@@ -137,24 +137,34 @@ core 88.0%；实现会话另做一轮自审（已标注自审性质，nit×2 记
 六变异全红逐字、五相冒烟干净 HEAD 复现（间隔闸 [510,501,500]ms）、四包 coverage 逐字、**T3.5b minor-1/nit-1 与 T3.2b nit-2 三笔跨 PR 挂账全部收口**、数字纪律连续第三个 PR 全绿；nit×3 记录项随落账入账）**
 （红 `b63efcf` +1117（20 例）→ 绿 `553c47d` +336/−9，实现 +336/−9；自审升格复跑 `-race -count=20` 四包绿；CI 处置链两轮——ubuntu cli 测试少等总线投递 `ac4433d` 修复 / macos 泵测 5ms 阈值 flake 未复发 / 既有 Pump 竞态第 4 次复发（失败作业补跑绿覆盖），最新 HEAD 四门绿；合并提交 CI 四门绿 3m2s）。
 **T3.7 ✅ 整体 done（`caa7d08f`+`f7834e5`）——M3 8/8，里程碑收口**。
+**T4.1 ✅ 整体 done（2027-01-02，拆 a/b 双 Approve：[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445` +
+[PR #41](https://github.com/wzxsdf/seakeep/pull/41) → `3a19d1b`）**：OTLP 接收三信号（logs/metrics/traces，
+x-protobuf 与 JSON 双编码）——a 段解码层（collector consumer 形状对齐、封顶与降维、错误面 400/415、
+facts.md 记 protojson bytes=base64 与 OTLP JSON 规范 hex 的分歧）+ b 段 serve `--otlp-listen` 装配
+（默认 127.0.0.1:4318、空串关闭、非回环装配期拒绝、独立 handler 绝不挂主 mux——路径空间属于透传代理）+
+总线三 Kind + store v4 三表（同事务批量写、保留期覆盖三表 M1 牙、只 CREATE 升级无损）+ SDK 往返到库
+端到端测试 + 真实二进制冒烟六相；验收 1/3/4 ✅、验收 2（真实 Claude Code 导出）由人跑挂账。**——M4 2/6**。
 M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 
 ## 现在该做什么（照着做即可）
 
-1. **审查并合并 T4.1b**（[PR #41](https://github.com/wzxsdf/seakeep/pull/41)）——serve `--otlp-listen` 装配 +
-   总线三 Kind + store v4 三表 + 保留期覆盖 + SDK 往返真实形态。合并只由人完成；合并后
-   T4.1 整体落账（验收 1–4 对账；验收 2 真实 Claude Code 导出由人跑挂账）→ T4.2 开工。
+1. **T4.2 trace 续接开工（M4 第三棒）**：读 02 的 T4.2 条目建任务包，代笔口径 + 拆段建议 +
+   ≤15 行计划呈报，**待人批准后红先行**——网关解析入站 `traceparent`、attempt Span 挂入站
+   上下文（UI 合并展示归 T4.3）；验收：`CLAUDE_CODE_PROPAGATE_TRACEPARENT=1` 时网关 attempt
+   Span 出现在 `claude_code.llm_request` 之下。
 2. **M3 出口标志复核 + tag `v0.3`（人）**：八任务全部合并（T3.1 → T3.7 见状态总表）；比照 M1/M2 形态
    （真实二进制冒烟复核 → 证据摘要进 tag 注释）。
 3. **两案待拍板**（挂账区）：`TestPump_ParityWithReverseProxy` 竞态修复（**已第 4 次复发，最高优先级**）与泵测 5ms
    绝对阈值（同族 flake）——修法照搬 PR #20 推导线先例，§8.3、单独小 PR；windows TTFT 修复 A（推荐）/ B。
-4. （不阻塞）**跑三条真实会话**：T2.5 验收 1（E5 回填）、T3.2 验收 4（前导期断连）、T3.3 验收 3
-   （长思考不被客户端看门狗切断）——费用你确认；脚本已备好（启动指令 (g)）→ 实现/后续会话取数回填
+4. （不阻塞）**跑四条真实会话**：T2.5 验收 1（E5 回填）、T3.2 验收 4（前导期断连）、T3.3 验收 3
+   （长思考不被客户端看门狗切断）、T4.1 验收 2（真实 Claude Code OTel 导出——开启
+   `CLAUDE_CODE_ENABLE_TELEMETRY`，导出端点指向 serve 的 127.0.0.1:4318，serve 需带 `--data-dir`；
+   三表落库取证）——费用你确认；脚本已备好（启动指令 (f)）→ 实现/后续会话取数回填
    [E5 对照表](experiments/E5-cache-miss-attribution.md)（docs 提交直接上 main）。
 5. [#23](https://github.com/wzxsdf/seakeep/issues/23) / [#24](https://github.com/wzxsdf/seakeep/issues/24) /
    [#32](https://github.com/wzxsdf/seakeep/issues/32)（配置校验 nit-2）小 PR 留人定。
 
-### 启动指令（当前任务：M4 T4.1 OTLP 接收——b 段 PR #41 待人审查合并）
+### 启动指令（当前任务：M4 T4.2 trace 续接——任务包待建，代笔口径待人批准）
 
 ```text
 你在仓库 E:\githup_kaiyuan\seakeep 工作。开始前完整阅读：
@@ -162,34 +172,33 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 2. docs/PROGRESS.md（进度看板——会话结束前由你刷新）
 3. docs/00-总览.md
 4. docs/03-工程实践手册.md 的 §4、§7 与 §8
-5. docs/tasks/T4.1.md（本任务包——M4 首任务；产出、验收四条、口径与拆段建议待人批准；尤其
-   「现状核查」与「已知风险与坑」）
+5. docs/02-实施计划.md 的 T4.2 条目（trace 续接：网关解析入站 traceparent、attempt Span 挂入站
+   上下文；UI 合并展示归 T4.3）；docs/tasks/T4.2.md（若已建——任务包）
 6. docs/adr/0008-telemetry-storage-and-otlp.md（OTLP 采集形态 ADR）；docs/01-设计构想.md 的 §8
-   （遥测中枢与数据面）；internal/hub/otlp/doc.go（T1.x 留的占位——职责与边界已写）；
-   internal/hub/store（迁移器/批量写/只读事务——v4 迁移与订阅形态的落点）；internal/telemetry
-   （有界事件总线——下游）
+   （遥测中枢与数据面——两侧按键对账）；internal/gateway/core（attempt 路径与 RequestInfo——
+   Span 挂点）；internal/telemetry（事件总线）；internal/hub/otlp（T4.1 交付——Agent 自报侧）
 
-当前状态：b 段已实现并开出 [PR #41](https://github.com/wzxsdf/seakeep/pull/41)（红 `52789b3` → 绿 → 证据 `58e0cd3`）。本次按情形做：
-（a）b 段 PR 待审/在审 → 审查（下方「审查与对抗」）；审查通过由人合并。
-（b）b 段审查有修订意见 → 实现会话在 t/T4.1-wiring 分支处置后重推。
-（c）b 段已合并 → T4.1 整体落账（验收 1–4 对账；验收 2 真实 Claude Code 导出由人跑挂账）→ T4.2 trace 续接开工。
+当前状态：T4.1 ✅ 整体 done（`0f96445`+`3a19d1b`，M4 2/6）。本次按情形做：
+（a）T4.2 任务包未建/代笔未批 → 代笔口径 + 拆段建议 + ≤15 行计划呈报，**批准前不写代码**。
+（b）口径已批 → 拆段实现：红先行 → 绿 → 变异 → race → make check → 真实二进制冒烟固定节 →
+     PR 开出待人审查（提示词进 PROGRESS「审查与对抗」节）；合并只由人完成。
+（c）T4.1 验收 2 人已跑完（会给结果）→ 如实记录进 docs/tasks/T4.1.md 证据节（docs 提交直接上 main）。
 （d）人复核 M3 出口标志 → 打 tag `v0.3`（比照 M1/M2：真实二进制冒烟 + 证据摘要进 tag 注释）。
-（e）人拍板 Pump 竞态修复 / 泵测 5ms 阈值 / windows TTFT（挂账区）→ 单独小 PR 走（不在 T4.1 包内）。
+（e）人拍板 Pump 竞态修复 / 泵测 5ms 阈值 / windows TTFT（挂账区）→ 单独小 PR 走（不在 T4.2 包内）。
 （f）人已跑完真实会话（会给结果）→ 如实记录进对应任务包证据节（docs 提交直接上 main）。
 （g）人指定先做 #23 / #24 / #32 小 PR → 按「一个会话一个任务」单独走。
 任何情况下都不要合并 PR——合并只由人完成。
 会话结束前：更新任务包「进度笔记」，并刷新 docs/PROGRESS.md。
 ```
 
-### 审查与对抗（合并前做；当前待审：**T4.1b / [PR #41](https://github.com/wzxsdf/seakeep/pull/41)**。T4.1a 已审合并（Approve → `0f96445`）；M3 全清——T3.7 双段已审合并（a：Approve → `caa7d08f`；b：Approve → `f7834e5`））
+### 审查与对抗（合并前做；当前待审：**无**——T4.1 双段已审合并（a：Approve → `0f96445`；b：Approve → `3a19d1b`，合并前零动作）；M3 全清（T3.7 双段 Approve → `caa7d08f`+`f7834e5`）。T4.2 的 PR 开出后此节换其提示词——交接惯例随执行答复附带）
 
 ```text
 【审查者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是审查者，不要参考实现会话的任何记录。
-阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T4.1.md 的验收与证据节（b 段部分），审查 T4.1b 的 [PR #41](https://github.com/wzxsdf/seakeep/pull/41)（含置顶 §8.3 与真实二进制冒烟固定节——以干净 HEAD 构建复跑）。
+阅读 AGENTS.md、docs/03-工程实践手册.md §7 评审清单、docs/tasks/T4.2.md 的验收与证据节，审查 T4.2 的 [PR 编号]（含置顶 §8.3 与真实二进制冒烟固定节——以干净 HEAD 构建复跑）。
 验收标准逐条核对，附你实际运行的命令与原始输出；按 critical/major/minor/nit 报告问题。
-重点：① serve 装配的安全边界（默认只听 127.0.0.1:4318、非回环装配期拒绝、独立 handler 不挂主 mux——AGENTS 不可协商项 5 与 goleak 门）；
-② store v4 迁移（三表 schema、同事务批量写入、保留期覆盖三表 M1 牙——遗漏即库无限膨胀）与旧库升级安全（v1→v4 一路升、数据无损）；
-③ 遥测绝不影响请求（接收端错误面 400/415/413 分层、busConsumer 恒不失败——ADR-0010）与 SDK 往返真实形态（测试 + 冒烟双证）。
+重点（骨架——T4.2 PR 开出后按实际交付物定稿）：① 入站 traceparent 解析与传播边界（缺失/无效形态；AGENTS 不可协商项 1——转发路径不得改写请求字节）；
+② attempt Span 挂接正确性（父上下文来自入站 traceparent、时间与随机走 testutil 注入）；③ 遥测绝不影响请求（Span 构造失败不触碰代理路径——ADR-0010）。
 报告完成后，在 PR 上留下正式 review（Approve 或 Request changes）。只报告，不修改实现。
 
 【对抗者】你在仓库 E:\githup_kaiyuan\seakeep 工作。你是对抗者，唯一任务是写新测试让实现失败：
@@ -207,7 +216,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | M1 透明管道 | v0.1 | ✅ **done（2026-12-14）**——T1.1–T1.8 + T1.7b 全部合并（tag `v0.1` → `355ad35`）；出口标志四条全部达成 |
 | M2 看得见 | v0.2 | ✅ **done（2026-12-21，5/5：T2.1–T2.5 全部合并，T2.5b → `dc8aa1c`）——出口标志已复核（2026-12-22 真实二进制冒烟）、tag `v0.2` → `a2bc543`** |
 | M3 扛得住 + 验得了 | v0.3 | ✅ **done（2027-01-01，8/8：T3.1 ✅ → `cc9a276`；T3.2 ✅ → `6b61d3c`+`7105db8`；T3.3 ✅ → `c1baf60`+`5c71c2c`；T3.4 ✅ → `866aff7`；T3.5 ✅ → `fd2b100`+`442bcaa`；T3.6 ✅ → `9226549`+`e4c1e82`；T3.7 ✅ → `caa7d08f`+`f7834e5`）——出口标志复核 + tag `v0.3` 待人** |
-| M4 串得起来 | v0.4 | 🔧 **进行中（1/6：T4.1a ✅ → `0f96445`；T4.1b 🔧 in review（[PR #41](https://github.com/wzxsdf/seakeep/pull/41)）** |
+| M4 串得起来 | v0.4 | 🔧 **进行中（2/6：T4.1 ✅ → `0f96445`+`3a19d1b`（拆 a/b 双 Approve）；T4.2 任务包待建）** |
 | M5 用得起来 | v0.5 | 未开始（mini agent 已保住：裁剪顺位第 2） |
 | M6 打磨与发布 | v1.0 | 未开始 |
 
@@ -238,6 +247,12 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 | T3.6 准入与限流 | ✅ **done** | 拆 a/b（口径与拆段 2026-12-27「按照建议执行」拍定）。**a 段 ✅**（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`，2026-12-27 merge；审查 Request changes → major-1 非确定性测试合并前修复 `e88317f` + `-race -count=20` 回归绿；红 `057b7ab` +777 → 绿 `578d132` +485/−36，实现 6 Go 文件 +450）：双层并发信号量（全局/每会话、排队超时 ADR-0010、失败回滚、快速路径锁内占槽、ctx 入口即拒、惰性摘除）+ RPM 令牌桶（上游×密钥哈希手写、burst=RPM、hint 整秒 ceil）+ TPM 账本（预扣-结算冲正、债务下限 −TPM、结算恰一次）+ 估算器注入接口；覆盖率 88.3%、对照基准 1.5×、干净树冒烟四相全中。**b 段 ✅**（[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`，2026-12-27 merge；审查 Approve 合并前零动作——三变异全红逐字、五相 serve 冒烟干净 HEAD `v0.2-75-gba3aa9d` 复跑、a 段 major-1 修复 20× 回归确认、T3.5b nit-1 闭环成牙；nit-1/nit-2 记录项已勘正；红 `a41b413` +571 → 绿 `39224eb` +255/−26，实现 4 文件 +232/−5）：dispatch 接线（并发准入请求级恰一次 → Pick → 扣上游桶（Allow 前）→ Allow；限流拒绝不换上游不喂熔断）+ 429 面（rate_limit_error + Retry-After 整秒 + x-should-retry + 观测回填）+ TPM 结算挂 OnRequestDone + serve 四 flag（默认全 0 = 零改动）+ 拒绝观测 counter/KindRateLimit 事件；core 88.0%；**facts.md 待复核 3 复核**（上游 RPM/ITPM/OTPM 三维分列 + cache read 不计 ITPM 官方引证；cache write 子项保持待复核；本实现单一合并桶差异挂 #32）；干净树 `v0.2-74-g39224eb` 冒烟五相全中。挂账：TPM 口径精确对齐随 #32；自审 nit×2 随 T3.7 |
 | T3.7 跨层重试治理 | ✅ **done** | 拆 a/b（七项口径与拆段 2026-12-28「按照建议执行」拍定）。**a 段 ✅ done（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`，2026-12-30 merge；审查 Approve 合并前零动作；红 `d085bb5` +707 → 绿 `2aac0b7` +539/−18，实现 +512/−4）**：`retry.Fingerprint`（原始请求体 SHA-256 截短）+ `retry.Tracker`（有界 TTL 注册表，在飞重复不计、空会话键不识别）+ `retry.AttemptBudget`（减 1 下限 1）+ `ratelimit.Storm`（429 占比秒桶窗、滞回进入退出、放行间隔闸方案 A）；变异 4/4 逐字红、`-race -count=10` 稳定（审查者升格 ×20）、retry 93.8% / ratelimit 92.1%、干净树冒烟五相全中；nit-1/nit-2 记录项已随落账勘正。**b 段 ✅ done（[PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`，2027-01-01 merge；审查 Approve 合并前零动作；红 `b63efcf` +1117（20 例）→ 绿 `553c47d` +336/−9，实现 +336/−9）**：`RetryFactoryFor` 预算注入 + `route.PickAvoid` 优先换上游 + Arrive-Depart 恰一次 + 429 喂 Storm 窗 + attempt 头部放行闸（排队超时 429 不喂熔断）+ recover 兜底两形态 + 全开 503 观测回填 + Routes 进事件/日志字段 + counter/gauge/两条 Kind 事件 + `--retry-govern`（默认 true）；变异 6/6 逐字红、`-race -count=10` 四包绿、route 90.0%/core 88.4%、干净树 serve 冒烟五相全中（E3 端到端 16 ≪ 40、间隔闸 [501,499]ms）；T3.2b nit-2 复核：维持默认 4 次/120s；T3.5b minor-1/nit-1、T3.6b 自审 nit×2 随合并关闭；审查 nit×3 记录项随落账入账 |
 
+### 第 4 周起（2026-12-28 –）
+
+| 任务 | 状态 | 备注 |
+| - | - | - |
+| T4.1 OTLP 接收 | ✅ done | 拆 a/b（口径与拆段 2027-01-01 按建议拍定）。**a 段 ✅**（[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445`，2027-01-01 merge；审查 Approve 合并前零动作）：解码层——proto/otlp v1.11.0（collector 三信令）、双编码、封顶（body 1 KiB / attrs 256 项 / 桶 64）与 exp-histogram·Summary 降维、错误面 400/415、consumer 形状对齐 Collector；GO-2026-7051 随依赖树升级 x/net v0.64.0 收口；fuzz 814,618 次 0 失败、otlp 84.3%。**b 段 ✅**（[PR #41](https://github.com/wzxsdf/seakeep/pull/41) → `3a19d1b`，2027-01-02 merge；审查 Approve 合并前零动作）：serve `--otlp-listen`（默认 127.0.0.1:4318 / 空串关闭 / 非回环装配期拒绝 / 独立 handler 绝不挂主 mux）+ 总线三 Kind + store v4 三表（同事务批量写、保留期覆盖三表、只 CREATE 升级无损）+ SDK 往返到库端到端 + 冒烟六相；三变异全红、四包 race 绿、store 82.7% / otlp 74.5%（consumer 覆盖在 cli 计数）；合并提交 CI 四门绿 4m21s。**剩余：验收 2 真实 Claude Code 导出由人跑挂账** |
+
 ## 挂账与待决
 
 - [issue #2](https://github.com/wzxsdf/seakeep/issues/2)：internal/sse 的 dataBuf 无帧级上限（评审 R3）→ ✅ 已修复合并并关闭（PR #12 → `47966c7`，2026-12-13；**选 A：解析器自身有界**，`ErrFrameTooLong` 默认 16 MiB）
@@ -262,6 +277,7 @@ M1 ✅ done，tag `v0.1` 已打；M2 ✅ done，tag `v0.2` → `a2bc543`。
 - **T2.5b 审查 minor-1（流程先例，2026-12-22 起）**：本 PR 缺「真实二进制冒烟固定节」（b 段计划没把它列为交付物 + 收尾按变更面推断可省）——审查者独立补跑救场；**下个 PR 起冒烟固定节恢复为 PR 固定项**，已写进启动指令 (b) 与 gotchas
 - **T3.2 验收 4 / E4 前导期断连（挂账，由人执行）**：真实 Claude Code 指向 serve + mock 脚本化「前导期断连一次」→ Claude Code 无感知（ADR-0004 的端到端实证）；跑完把结果交给会话如实记录进任务包（比照 T2.5 验收 1 形态）——mock 脚本由实现会话准备
 - **T3.3 验收 3 真实客户端形态（挂账，由人执行）**：真实 Claude Code 指向 serve + mock 长思考上游（不发 ping）→ 长思考期间客户端不被自身 300s 看门狗切断（补发 ping 的端到端实证）；比照 T3.2 验收 4 形态——mock 思路已备（`.git/smoke_upstream_t33b.py` 的长思考剧本）
+- **T4.1 验收 2 真实 Claude Code 导出（挂账，由人执行）**：开启 `CLAUDE_CODE_ENABLE_TELEMETRY`（导出端点指向 serve 的 `127.0.0.1:4318`；serve 需带 `--data-dir`）跑真实会话 → `otlp_logs` / `otlp_metric_points` / `otlp_spans` 三表落库取证。机器替身已过（SDK 往返 e2e + 冒烟六相）；取证前不把「Claude Code 导出 = XX 事件集」写成事实（T4.1.md 风险节）。跑完把结果交给会话如实记录进 T4.1.md（docs 提交直接上 main）
 - **T3.3b 审查 nit-2（挂账，随配置治理；[issue #25](https://github.com/wzxsdf/seakeep/issues/25)）**：`--keepalive-gap` 与 `--stream-idle-timeout` 间无装配期校验（gap ≥ idle 补发静默失效；gap ≥ 客户端看门狗 300s 补发无意义）——口径 5 的 C11 校验范围只含 `stream_idle < client_watchdog`，本项在批准口径之外（审查者原话「记录不处理」）；默认值下无影响，随配置治理任务一并考虑
 - **T3.2b 审查 nit-2（前向标记，归 T3.7）**：`--retry-attempts 1` 边界与 120s 预算的生产默认——真实 Claude Code 叠乘治理（客户端自身重试 10 次）落地时回头复核默认值是否仍合适；**T3.7a 审查 nit-1 处置（2027-01-01）**：a 段零接线无法有意义复核，推迟至 **b 段接线后**复核，结论写进 T3.7 证据节（b 段交付物之一）
 - **T3.5b 审查 minor-1（偏差声明已入 PR 正文；recover 兜底缺口随 T3.7）**：批准拆段承诺「Allow→Record 单路径封装 + recover 兜底」未按原文交付（交付为 8 退出点显式 `recordAttempt`、生产代码零 recover）——恰一次记账靠退出点纪律成立（变异 M3 钉住其牙）；attempt 中途 panic 时 net/http 逐连接 recover 保进程、Record 漏记，half_open 滞留风险随 T3.7 观测治理一并落地 → ✅ **已随 T3.7b 合并关闭（[PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`：dispatch recover 兜底 + `Record(Fatal)` 完成半开，变异 M5 钉住）**
