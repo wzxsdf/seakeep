@@ -104,3 +104,21 @@ func TestNewAttemptSpanAssembly(t *testing.T) {
 		t.Fatalf("起止 = (%d, %d), want 注入时钟原样 (%d, %d)", sp.Start.UnixNano(), sp.End.UnixNano(), start.UnixNano(), end.UnixNano())
 	}
 }
+
+// FuzzParseTraceparent（AGENTS：解析器类必须带 fuzz）：任何被接受的产物必须是
+// 恰长的合法小写 hex；其余一律无效（走 root 兜底）。
+func FuzzParseTraceparent(f *testing.F) {
+	f.Add("00-" + tpValidTraceID + "-" + tpValidSpanID + "-01")
+	f.Add("")
+	f.Add("garbage")
+	f.Add("00-00000000000000000000000000000000-00f067aa0ba902b7-01")
+	f.Fuzz(func(t *testing.T, v string) {
+		traceID, spanID := parseTraceparent(v)
+		if traceID == "" {
+			return // 无效 → resolveTraceContext 走请求级 root
+		}
+		if !hexOK(traceID, 32) || !hexOK(spanID, 16) {
+			t.Fatalf("解析产物非法: (%q, %q)", traceID, spanID)
+		}
+	})
+}
