@@ -34,6 +34,7 @@
 | T3.6 | done | 2026-12-27 | a 段（[PR #36](https://github.com/wzxsdf/seakeep/pull/36) → `9226549`；审查 Request changes、major-1 合并前修复）+ b 段（[PR #37](https://github.com/wzxsdf/seakeep/pull/37) → `e4c1e82`；审查 Approve 合并前零动作）合并；facts.md 待复核 3 复核随 b 段交付；TPM 口径精确对齐挂 #32（见 [T3.6.md](T3.6.md)） |
 | T3.7 | ✅ done | 2026-12-28 | a 段 ✅（[PR #38](https://github.com/wzxsdf/seakeep/pull/38) → `caa7d08f`）+ b 段 ✅（[PR #39](https://github.com/wzxsdf/seakeep/pull/39) → `f7834e5`，2027-01-01，审查双 Approve 合并前零动作）——跨层重试治理（算法面 + dispatch 接线 + 并入挂账三件 + 观测 + `--retry-govern` + serve 冒烟 E3 端到端 16 ≪ 40）；**M3 8/8 收口**（见 [T3.7.md](T3.7.md)） |
 | T4.1 | done | 2027-01-02 | a 段（[PR #40](https://github.com/wzxsdf/seakeep/pull/40) → `0f96445`）+ b 段（[PR #41](https://github.com/wzxsdf/seakeep/pull/41) → `3a19d1b`，合并提交 CI 四门绿 4m21s）双 Approve 合并——OTLP 接收三信号（解码 + serve `--otlp-listen` 装配 + 总线三 Kind + store v4 三表 + SDK 往返到库）；验收 1/3/4 过，验收 2 真实 Claude Code 导出挂账由人执行（见 [T4.1.md](T4.1.md)） |
+| T4.2 | drafted | 2027-01-02 | 任务包代笔：trace 续接（traceparent 解析 + attempt Span 挂入站上下文 → `otlp_spans`，UI 归 T4.3）；口径 7 项（架构面口径 1 待拍板：方案 B 手写最小 span vs 备选 A OTel SDK）+ 拆段建议（不拆）+ ≤15 行计划待人批准（见 [T4.2.md](T4.2.md)） |
 
 状态取值与生命周期语义：planned / drafted / approved / implementing /
 in-review / done / partial / cut，见 [03 §4](../03-工程实践手册.md#4-任务生命周期)。
