@@ -31,8 +31,10 @@ const spanE2ERequestBody = `{"model":"claude-sonnet-4-5","max_tokens":64}`
 
 func TestServeAttemptSpanJoinsClientTrace(t *testing.T) {
 	dir := t.TempDir()
+	var upTraceparent string // C12 透传原样牙（审查 nit-2）：上游侧捕获转发头
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		upTraceparent = r.Header.Get("Traceparent")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(spanE2EUpstreamBody))
 	}))
@@ -79,6 +81,9 @@ func TestServeAttemptSpanJoinsClientTrace(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("代理请求 status = %d, want 200；body=%q", rec.Code, rec.Body.String())
+	}
+	if got := upTraceparent; got == "" || got != hdr.Get("Traceparent") {
+		t.Fatalf("traceparent 透传变形: 上游收到 %q, want 入站原值 %q（C12 只读不改不剥——审查 nit-2）", got, hdr.Get("Traceparent"))
 	}
 	sp.End()
 	if serr := tp.Shutdown(ctx); serr != nil {
