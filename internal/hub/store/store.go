@@ -359,9 +359,15 @@ func (s *Store) insertBatch(batch []telemetry.Event) error {
 		}
 		defer func() { _ = link.Close() }()
 	}
+	if err := insertOTLP(tx, batch); err != nil {
+		return err
+	}
 	args := make([]any, colsPerRow)
 	for i := range batch {
 		e := &batch[i]
+		if e.OtlpLog != nil || e.OtlpMetric != nil || e.OtlpSpan != nil {
+			continue // OTLP 事件走三表（同事务），不进 requests
+		}
 		for c := range args {
 			args[c] = eventArg(e, c)
 		}
@@ -517,6 +523,12 @@ func (s *Store) cleanup(cutoffNano int64) (int64, error) {
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(sqlDeleteToolUsesOf, cutoffNano); err != nil {
 		return 0, fmt.Errorf("store: 保留期清理 tool_uses: %w", err)
+	}
+	// T4.1b：OTLP 三表同受保留期（遗漏即库无限膨胀——测试钉住）。
+	for _, tbl := range []string{"otlp_logs", "otlp_metric_points", "otlp_spans"} {
+		if _, err := tx.Exec(`DELETE FROM `+tbl+` WHERE ts < ?`, cutoffNano); err != nil {
+			return 0, fmt.Errorf("store: 保留期清理 %s: %w", tbl, err)
+		}
 	}
 	res, err := tx.Exec(`DELETE FROM requests WHERE ts < ?`, cutoffNano)
 	if err != nil {

@@ -14,7 +14,7 @@ type migration struct {
 	sql string
 }
 
-//go:embed migrations/v1.sql migrations/v2.sql migrations/v3.sql
+//go:embed migrations/v1.sql migrations/v2.sql migrations/v3.sql migrations/v4.sql
 var migrationsFS embed.FS
 
 // productionMigrations 是生产迁移清单。追加版本：新建 migrations/v<N>.sql，
@@ -27,6 +27,7 @@ func productionMigrations() []migration {
 		{id: 1, sql: mustEmbed("migrations/v1.sql")},
 		{id: 2, sql: mustEmbed("migrations/v2.sql")},
 		{id: 3, sql: mustEmbed("migrations/v3.sql")},
+		{id: 4, sql: mustEmbed("migrations/v4.sql")},
 	}
 }
 
