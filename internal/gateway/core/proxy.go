@@ -85,6 +85,11 @@ type Proxy struct {
 	RetryBaseAttempts int
 	OnClientRetry     func(sessionKey, fingerprint string, count int, lastFailed string)
 
+	// T4.2：attempt Span 下行接驳点（口径 1 方案 B——core 手写最小 span，遥测转换
+	// 在装配层）。nil = 现状零改动；非 nil 时到达 Pick 之后的每个 attempt 恰一回调
+	//（口径 4：限流拒/熔断拒等未触上游的 attempt 也成 span）。
+	SpanSink func(AttemptSpan)
+
 	poolOnce sync.Once
 	pool     *route.Registry
 }
@@ -323,6 +328,9 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		writeGatewayError(w, http.StatusBadRequest, "invalid_request_error", "读取请求体失败", false)
 		return
 	}
+	// T4.2：入站 traceparent 解析（C12 只读——头原样透传给上游是客户端自己的传播
+	// 决策，网关不改不剥）。缺失/畸形 → 请求级 root（口径 3）；各 attempt 共享。
+	tpc := resolveTraceContext(req.Header.Get("Traceparent"))
 	if hs != nil {
 		hs.header, hs.meta, hs.metaErr, hs.body = req.Header, req.Meta, req.MetaErr, req.Body
 	}
@@ -414,6 +422,23 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		up := p.Upstream
 		pool := p.poolOrNil()
 		curPool, curUp = pool, up
+		// T4.2：attempt Span 数据（每迭代一组的局部值；emitSpan 与 recordAttempt 同址
+		// 发射——每 attempt 恰一，见各退出路径）。fb 提升到迭代作用域供闭包读取（hook
+		// 路径的 hs 回填纪律不变）。
+		spanStart := p.clockOrWall().Now()
+		spanUpstream := up.Host // 选中/将选的上游；all_open 等未选形态显式清空
+		attemptReason := ""
+		var fb time.Duration
+		emitSpan := func(status int, class string) {
+			if p.SpanSink == nil {
+				return
+			}
+			sp := p.newAttemptSpan(tpc, attemptNo, spanUpstream, attemptReason, status, fb, class, spanStart, p.clockOrWall().Now())
+			if sp.SpanID == "" || sp.TraceID == "" {
+				return // crypto/rand 熵源故障时降级为不产（口径 5）——绝不阻塞 attempt
+			}
+			p.SpanSink(sp)
+		}
 		if pool != nil {
 			var u *url.URL
 			var reason route.Reason
@@ -439,6 +464,9 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 					// request_done 不再记 code="0"（429 限流路径同款先例）。
 					hs.status, hs.attempts = http.StatusServiceUnavailable, attemptNo
 				}
+				spanUpstream = ""
+				attemptReason = "all_open"
+				emitSpan(0, "all_open")
 				w.Header().Set("Retry-After", strconv.Itoa(ra))
 				writeGatewayError(w, http.StatusServiceUnavailable, "api_error",
 					"全部上游熔断打开（池内无可服务上游）", true)
@@ -446,6 +474,8 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			}
 			up = u
 			curUp = u
+			spanUpstream = u.Host
+			attemptReason = string(reason)
 			if hs != nil {
 				hs.appendRoute(u.Host, string(reason))
 			}
@@ -453,6 +483,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			// 半开探测名额不浪费在注定被限流的请求上）。拒绝不换上游（配额≠故障）。
 			if !charge.done {
 				if !p.chargeRateLimits(w, r, up, req.Body, hs, attemptNo, &charge) {
+					emitSpan(0, "rate_limit")
 					cancelGuard()
 					return
 				}
@@ -462,6 +493,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			if err := pool.Breaker(u, model).Allow(); err != nil {
 				// Pick 后瞬间变 open：本 attempt 未触上游，按 Transient 交决策层。
 				p.recordAttempt(pool, u, model, anthropic.ClassTransient)
+				emitSpan(0, "circuit")
 				gov.noteFail(u.Host)
 				if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 					cancelGuard()
@@ -480,6 +512,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// 单上游（nil 池）同样过限流桶——准入按「这把密钥还能不能发」判断，不依赖池（01）。
 		if !charge.done {
 			if !p.chargeRateLimits(w, r, up, req.Body, hs, attemptNo, &charge) {
+				emitSpan(0, "rate_limit")
 				cancelGuard()
 				return
 			}
@@ -491,9 +524,11 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			hint, gerr := p.Storm.Acquire(actx, up.Host)
 			if gerr != nil {
 				if !errors.Is(gerr, ratelimit.ErrQueueTimeout) {
+					emitSpan(0, "client_cancel")
 					cancelGuard()
 					return // ctx 取消：连接已断，应答无处可去
 				}
+				emitSpan(0, "rate_limit")
 				p.rateLimitReject(w, hs, attemptNo, "storm", up.Host, hint)
 				cancelGuard()
 				return
@@ -504,6 +539,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			// 传输失败：从未向客户端写过任何字节。看门狗触发（如 ttft）时如实命名。
 			err = guardNamedErr(guard, err)
 			p.recordAttempt(pool, up, model, retry.FactsFromResponse(0, nil, nil, time.Now()).Class)
+			emitSpan(0, string(retry.FactsFromResponse(0, nil, nil, time.Now()).Class))
 			gov.noteFail(up.Host)
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 				cancelGuard()
@@ -524,7 +560,6 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// 每个 attempt 的观测视图：交付时才回填 hs（跨 attempt 事实归属 = 最终交付方）。
 		// 仅 hook 路径有包装——零 hook 零包装（T1.7b 口径不变）。
 		var (
-			fb      time.Duration
 			facts   anthropic.ResponseFacts
 			capBuf  *bytes.Buffer
 			capFull bool
@@ -566,6 +601,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 					cls = anthropic.ClassTransient
 				}
 				p.recordAttempt(pool, up, model, cls)
+				emitSpan(resp.StatusCode, string(cls))
 				if cls == anthropic.ClassNone {
 					gov.noteOK() // 干净交付：无失败上游可记
 				} else {
@@ -587,6 +623,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 				gov.noteFail(up.Host)
 				p.observeStorm(up.Host, f.Class == anthropic.ClassThrottle, f.RetryAfter)
 				p.recordAttempt(pool, up, model, f.Class)
+				emitSpan(resp.StatusCode, string(f.Class))
 				if retryWindow(rc, r.Context(), f, &waitTotal) {
 					cancelGuard()
 					continue
@@ -627,6 +664,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			if wfail.kind == windowAbort {
 				// 前导超限是网关侧限制：Fatal 不计熔断失败（口径 2）。
 				p.recordAttempt(pool, up, model, anthropic.ClassFatal)
+				emitSpan(resp.StatusCode, string(anthropic.ClassFatal))
 				writeGatewayError(w, http.StatusBadGateway, "api_error",
 					fmt.Sprintf("上游前导超过 %d 字节缓冲上限", p.preambleLimit()), false)
 				return
@@ -645,6 +683,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 			// ResponseHeaderTimeout 承载——T1.5 先例，本任务不重复建）。
 			gov.noteFail(up.Host)
 			p.recordAttempt(pool, up, model, retry.FactsFromResponse(0, nil, nil, time.Now()).Class)
+			emitSpan(resp.StatusCode, string(retry.FactsFromResponse(0, nil, nil, time.Now()).Class))
 			if retryWindow(rc, r.Context(), retry.FactsFromResponse(0, nil, nil, time.Now()), &waitTotal) {
 				continue
 			}
@@ -659,6 +698,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		if rerr != nil { // errNonStreamTooLarge：中止（现状语义，不可重试）
 			gov.noteFail(up.Host)
 			p.recordAttempt(pool, up, model, anthropic.ClassFatal) // 网关侧限制，不计熔断失败
+			emitSpan(resp.StatusCode, string(anthropic.ClassFatal))
 			if hs != nil {
 				hs.err = rerr
 			}
@@ -672,6 +712,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		p.observeStorm(up.Host, f.Class == anthropic.ClassThrottle, f.RetryAfter)
 		if resp.StatusCode >= 400 {
 			p.recordAttempt(pool, up, model, f.Class)
+			emitSpan(resp.StatusCode, string(f.Class))
 			if retryWindow(rc, r.Context(), f, &waitTotal) {
 				continue
 			}
@@ -681,6 +722,7 @@ func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, hs *hookState) 
 		// ≥400 已在决策出口记账——交付出口只补「成功交付」的 total（防双记账）。
 		if resp.StatusCode < 400 {
 			p.recordAttempt(pool, up, model, anthropic.ClassNone)
+			emitSpan(resp.StatusCode, string(anthropic.ClassNone))
 			gov.noteOK()
 		}
 		n, werr := deliverBuffered(w, resp, body, attemptNo)
