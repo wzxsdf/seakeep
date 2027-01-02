@@ -117,13 +117,13 @@ func TestAttemptSpanLineageTwoAttempts(t *testing.T) {
 	if spans[0].SpanID == spans[1].SpanID {
 		t.Fatalf("两个 attempt 的 span id 相同 (%s)——应每 attempt 新生成", spans[0].SpanID)
 	}
-	// 失败 attempt：上游回了 200 SSE 头但流内 error——状态如实 200、分类 throttle
-	//（overloaded_error → throttle）；成功 attempt 分类 none。
+	// 失败 attempt：上游回了 200 SSE 头但流内 error——状态如实 200、分类 capacity
+	//（overloaded_error → capacity，529 同族）；成功 attempt 分类 none。
 	if spans[0].HTTPStatus != 200 {
 		t.Fatalf("spans[0].HTTPStatus = %d, want 200（上游头状态如实）", spans[0].HTTPStatus)
 	}
-	if spans[0].Class != string(anthropic.ClassThrottle) {
-		t.Fatalf("spans[0].Class = %q, want %q（流内 overloaded_error 分类）", spans[0].Class, anthropic.ClassThrottle)
+	if spans[0].Class != string(anthropic.ClassCapacity) {
+		t.Fatalf("spans[0].Class = %q, want %q（流内 overloaded_error 分类）", spans[0].Class, anthropic.ClassCapacity)
 	}
 	if spans[1].Class != string(anthropic.ClassNone) {
 		t.Fatalf("spans[1].Class = %q, want %q（干净交付）", spans[1].Class, anthropic.ClassNone)

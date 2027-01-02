@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -192,6 +193,15 @@ func serveLogHandler(lg *slog.Logger) telemetry.Handler {
 // Proxy（+ 请求级 hook）与录制器。listen 在装配期即校验回环——非法地址启动期显式
 // 失败，而不是绑定时才发现。extraHandlers 追加总线订阅者（测试注入慢消费者用；
 // 生产路径不传）。返回 mux（/metrics 本地 + / 转发）与资源回收函数。
+// otlpSpanStatus 把 attempt 结果映射 OTLP Status 词表（口径 4：2xx=ok；其余含
+// 未触上游的 0 一律 error）。
+func otlpSpanStatus(httpStatus int) string {
+	if httpStatus >= 200 && httpStatus < 300 {
+		return "ok"
+	}
+	return "error"
+}
+
 func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.Handler, io.Closer, error) {
 	if !isLoopbackListen(opts.listen()) {
 		return nil, nil, fmt.Errorf("serve: listen %s 不是回环地址——serve 默认只听本机（AGENTS 不可协商项 5），对外暴露请经反向代理", opts.listen())
@@ -276,6 +286,36 @@ func assembleServe(opts ServeOptions, extraHandlers ...telemetry.Handler) (http.
 	bus.SetDropCounter(metrics.DroppedCounter())
 
 	proxy := core.NewProxy(u)
+
+	// T4.2：attempt Span → 总线（KindOtlpSpan 复用 T4.1b 管道落 otlp_spans；
+	// service_name 区分网关侧与 Agent 自报侧，对账按键 trace_id 归 T4.4）。
+	// 全元数据零内容；经有界总线——遥测绝不影响请求（ADR-0010）。
+	proxy.SpanSink = func(sp core.AttemptSpan) {
+		bus.Publish(telemetry.Event{
+			Kind: telemetry.KindOtlpSpan,
+			Time: time.Now(),
+			OtlpSpan: &telemetry.OtlpSpanRecord{
+				Ts:           sp.Start.UnixNano(),
+				StartTs:      sp.Start.UnixNano(),
+				EndTs:        sp.End.UnixNano(),
+				TraceID:      sp.TraceID,
+				SpanID:       sp.SpanID,
+				ParentSpanID: sp.ParentSpanID,
+				Name:         "seakeep.attempt",
+				Kind:         "client",
+				Status:       otlpSpanStatus(sp.HTTPStatus),
+				Attrs: []telemetry.OtlpAttr{
+					{Key: "upstream", Value: sp.Upstream},
+					{Key: "attempt", Value: strconv.Itoa(sp.Attempt)},
+					{Key: "reason", Value: sp.Reason},
+					{Key: "http.status", Value: strconv.Itoa(sp.HTTPStatus)},
+					{Key: "ttft.ms", Value: strconv.FormatInt(sp.TTFTMS, 10)},
+					{Key: "class", Value: sp.Class},
+				},
+				ServiceName: "seakeep-gateway",
+			},
+		})
+	}
 
 	// T3.5b：装配层预建注册表并接遥测（每个粒度实例一次 WireTelemetry——
 	// gauge/counter 同步更新 + KindCircuit 事件进总线）。
